@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cookbook 部署、Profiling 分析与开源贡献 · Zero-to-SGLang 交互精学版</title>
+  <meta name="description" content="生产参数配置、PyTorch/Nsight Trace 剖析与 SGLang PR 流程" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Zero-to-SGLang<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">mini-sglang ↗</a>
+      <a class="icon-btn" href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">原课程 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/zero-to-sglang-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">起步与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>课程总览与快速起步</span></a>
+<a class="nav-link" href="../p1-llm-inference/"><span class="nav-part">P1.1</span><span>LLM 与推理本质</span></a>
+<a class="nav-link" href="../p1-gpu-ds-bench/"><span class="nav-part">P1.2</span><span>GPU、数据结构与压测</span></a>
+<div class="sidebar-group-title">手写 mini-sglang</div>
+<a class="nav-link" href="../p2-architecture/"><span class="nav-part">P2.1</span><span>mini-sglang 架构与请求流</span></a>
+<a class="nav-link" href="../p2-forward-kv/"><span class="nav-part">P2.2</span><span>前向生成与 KV Cache</span></a>
+<a class="nav-link" href="../p2-http-batching/"><span class="nav-part">P2.3</span><span>并发服务与连续批处理</span></a>
+<a class="nav-link" href="../p2-paged-kv/"><span class="nav-part">P2.4</span><span>Paged KV 与显存管理</span></a>
+<a class="nav-link" href="../p2-radix-attention/"><span class="nav-part">P2.5</span><span>RadixAttention 前缀缓存</span></a>
+<a class="nav-link" href="../p2-tp-speculative/"><span class="nav-part">P2.6</span><span>张量并行与投机解码</span></a>
+<div class="sidebar-group-title">生产级 SGLang</div>
+<a class="nav-link" href="../p3-attn-quant/"><span class="nav-part">P3.1</span><span>注意力后端与低精度量化</span></a>
+<a class="nav-link" href="../p3-hicache-scale/"><span class="nav-part">P3.2</span><span>分层缓存与横向扩展</span></a>
+<a class="nav-link" href="../p3-pd-disagg/"><span class="nav-part">P3.3</span><span>Prefill/Decode 分离</span></a>
+<div class="sidebar-group-title">部署与工程实践</div>
+<a class="nav-link active" href="../p4-deploy-profile/"><span class="nav-part">P4</span><span>部署、Profiling 与 PR</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 4 · Zero-to-SGLang 交互精学版</div>
+        <h1 class="chapter-title">Cookbook 部署、Profiling 分析与开源贡献</h1>
+        <p class="chapter-subtitle">生产参数配置、PyTorch/Nsight Trace 剖析与 SGLang PR 流程</p>
+        <div class="chapter-meta">
+          <span>参考：<a href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">datawhalechina/zero-to-sglang</a> &amp; <a href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">sgl-project/mini-sglang</a></span>
+        </div>
+      </header>
+      <article class="prose"><div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">01 · Cookbook 生产部署</div>
+    <p>基于官方 recipe 快速落地模型服务，精准调优 <code>--tp</code>、<code>--mem-fraction-static</code>、<code>--chunked-prefill-size</code> 与 <code>--enable-dp-attention</code>，掌握 Docker/K8s 部署要点。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">02 · 服务验证与压测口径</div>
+    <p>打通端到端 API 请求、<code>nvidia-smi</code> 显存水位解读与 <code>sglang.benchmark.serving</code> 控制变量基准测试，建立可复现的性能基线。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">03 · Profiling 与 Trace 剖析</div>
+    <p>结合 <code>torch.profiler</code>、<code>nsys</code>、<code>ncu</code> 与 Perfetto 时间线定位长算子、小核碎片与 GPU 气泡，深度拆解真实案例 PR #13587。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">04 · SGLang 开源 PR 闭环</div>
+    <p>规范执行 Fork、分支开发、<code>pre-commit</code>、单测、<code>run-ci</code> 触发与 Code Review 往返，完成高质量的社区工程贡献。</p>
+  </div>
+</div>
+<p>前面三个部分依次拆解了 LLM 推理的硬件与数学本质、手写 <code>mini-sglang</code> 引擎源码以及生产级 SGLang 的注意力后端、量化、分层缓存与 PD 分离架构。本章将这些底层机制收束到一条完整的工程落地闭环：<strong>如何通过官方 Cookbook 启动并调优生产服务 → 如何用基准测试与多层级 Profiling 定位真实瓶颈 → 如何将修复与优化规范地回馈至 SGLang 上游主线</strong>。</p>
+<hr>
+<h2 id="01-sglang-cookbook-与生产级参数调优"><span class="step-badge">01</span> SGLang Cookbook 与生产级参数调优</h2>
+<p>在实际上线模型时，并行策略、权重精度、显存配额与调度策略会同时收敛到一条启动命令中。<a href="https://docs.sglang.io/cookbook/intro">SGLang Cookbook</a> 是社区维护的部署 recipe 集合，围绕“<strong>在特定硬件上如何把特定模型以合理吞吐和精度跑起来</strong>”提供安装入口、推荐启动命令、接口调用与调优指引。</p>
+<p>从 Cookbook 起步可以大幅压缩试错成本，但任何 recipe 都有严格的生效边界——复制启动命令前，必须依次核对四个前置条件：<strong>模型权重版本（如原版 BF16 vs 官方 FP8）、GPU 架构与卡数、权重精度与量化格式、SGLang 及底层算子库版本</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/part4/1-1-%E4%BB%8ECookbook%E5%88%B0%E5%8F%AF%E7%94%A8%E7%9A%84%E6%9C%8D%E5%8A%A1.png" alt="从 Cookbook 到可用服务的工程闭环：核对模型、硬件和版本后启动服务，再经请求、日志与性能测试验证，且每次仅调整单一配置" loading="lazy" /><figcaption>从 Cookbook 到可用服务的工程闭环：核对模型、硬件和版本后启动服务，再经请求、日志与性能测试验证，且每次仅调整单一配置</figcaption></figure>
+<h3 id="11-以-qwen3-recipe-为例拆解启动决策">1.1 以 Qwen3 Recipe 为例拆解启动决策</h3>
+<p>打开官方 Cookbook，在左侧目录展开 <code>Autoregressive Models → Qwen → Qwen3</code>，即可进入对应模型的配置页，使用 <code>Interactive Command Generator</code> 按硬件（如 H100）、参数规模（8B）、精度（BF16）以及可选解析器（<code>Reasoning Parser</code> / <code>Tool Call Parser</code>）实时生成命令。</p>
+<figure class="book-figure"><img src="../assets/images/part4/1-2-Cookbook%E5%85%A5%E5%8F%A3%E4%B8%8E%E6%A8%A1%E5%9E%8B%E7%9B%AE%E5%BD%95%E5%AE%9E%E9%A1%B5.png" alt="SGLang 官方 Cookbook 入口与左侧 Qwen 模型目录实页截图" loading="lazy" /><figcaption>SGLang 官方 Cookbook 入口与左侧 Qwen 模型目录实页截图</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/part4/1-3-Qwen3%E9%85%8D%E7%BD%AE%E9%80%89%E6%8B%A9%E5%99%A8%E5%AE%9E%E9%A1%B5.png" alt="Qwen3 官方配置选择器实页：选择 H100、8B、BF16 且关闭可选 Parser 后自动生成启动命令" loading="lazy" /><figcaption>Qwen3 官方配置选择器实页：选择 H100、8B、BF16 且关闭可选 Parser 后自动生成启动命令</figcaption></figure>
+<p>假设单卡 H100 80GB 已完成环境与依赖安装，将上述 recipe 显式展开为完整参数（注：<code>--model</code> 与 <code>--model-path</code> 等价）：</p>
+<pre><code class="hljs language-bash">python3 -m sglang.launch_server \
+  --model-path Qwen/Qwen3-8B \
+  --dtype bfloat16 \
+  --tp-size 1 \
+  --host 127.0.0.1 \
+  --port 30000
+</code></pre>
+<p>这条基础命令隐含了四个核心架构决策：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>部署决策</th>
+<th>启动参数</th>
+<th>底层系统机制映射</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>模型与权重来源</strong></td>
+<td><code>--model-path Qwen/Qwen3-8B</code></td>
+<td>确定 HuggingFace/本地权重与 <code>config.json</code> 结构；首次启动触发权重拉取</td>
+</tr>
+<tr>
+<td><strong>张量并行粒度</strong></td>
+<td><code>--tp-size 1</code>（简写 <code>--tp</code>）</td>
+<td>单卡不切分；多卡 TP 切分权重与 KV Cache，但每层引入 2 次 AllReduce 通信</td>
+</tr>
+<tr>
+<td><strong>数值精度与量化</strong></td>
+<td><code>--dtype bfloat16</code></td>
+<td>指定权重与激活精度；开启 FP8/W4A16 需权重格式、GPU 算力架构与内核后端三者匹配</td>
+</tr>
+<tr>
+<td><strong>跨请求前缀缓存</strong></td>
+<td>默认开启 RadixAttention</td>
+<td>对应 Part 2 基数树缓存；若业务完全无共享前缀或做消融实验，可加 <code>--disable-radix-cache</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="12-生产环境高频调优参数矩阵">1.2 生产环境高频调优参数矩阵</h3>
+<p>跑通最小可用命令后，面对高并发、长上下文或大规模 MoE 模型（如 DeepSeek-V3/R1、Qwen3-235B），需要重点调优以下核心参数。下表同时列出 SGLang 生产参数与 <code>mini-sglang</code> 真实源码中的对应配置字段：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>SGLang 生产参数</th>
+<th><code>mini-sglang</code> 对应配置</th>
+<th>核心作用与调优取舍</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--tp-size</code> / <code>--tp</code></td>
+<td><code>--tp-size</code>（<code>EngineConfig.tp_info</code>）</td>
+<td>沿隐藏维与注意力头切分线性层与 KV；优先控制在单机 NVLink 域内（如 TP=2/4/8），避免跨机 PCIe/以太网执行高频 AllReduce</td>
+</tr>
+<tr>
+<td><code>--mem-fraction-static</code></td>
+<td><code>--memory-ratio</code>（<code>EngineConfig.memory_ratio</code>，默认 <code>0.9</code>）</td>
+<td>控制<strong>权重 + 静态 KV Pool</strong> 占单卡总显存的比例。调高可扩大 KV 槽位提升最大并发；过高会导致长 Prefill 激活峰值或 CUDA Graph 捕获期 OOM（一般从 <code>0.85~0.90</code> 起步）</td>
+</tr>
+<tr>
+<td><code>--chunked-prefill-size</code></td>
+<td><code>--max-prefill-length</code>（<code>SchedulerConfig.max_extend_tokens</code>，默认 <code>8192</code>）</td>
+<td>限制单次前向步最多处理的 Prefill token 数。调小可抑制长 Prompt 对在线 Decode 的 ITL/TPOT 抖动；过小会增加 Prefill 分块次数、降低 GEMM 利用率并拉长 TTFT</td>
+</tr>
+<tr>
+<td><code>--enable-dp-attention</code></td>
+<td>—（生产 SGLang 扩展）</td>
+<td>配合 <code>--dp-size</code> 使用：Attention 层按数据并行切分请求，彻底消除多卡 TP 下 MLA/小 GQA 头的 KV 冗余复制，FFN/MoE 维持 TP/EP，显著放大全局 KV 容量与吞吐</td>
+</tr>
+<tr>
+<td><code>--cuda-graph-max-bs</code></td>
+<td><code>--cuda-graph-max-bs</code>（<code>EngineConfig.cuda_graph_max_bs</code>）</td>
+<td>设定 Decode 阶段 CUDA Graph 捕获的最大 Batch Size；增大可覆盖更高并发以消除 Python/CUDA launch 开销，但会占用额外静态显存并延长启动时间</td>
+</tr>
+<tr>
+<td><code>--max-running-requests</code></td>
+<td><code>--max-running-requests</code>（<code>EngineConfig.max_running_req</code>，默认 <code>256</code>）</td>
+<td>限制调度器同时处于运行态的请求上限，防止极端高并发下频繁触发 KV 驱逐与重算（Preemption / Retract）</td>
+</tr>
+</tbody>
+</table></div>
+<div class="formula-card"><p class="box-label">显存预算分配公式</p>
+<p>SGLang 与 <code>mini-sglang</code> 在引擎初始化阶段都会根据显存比例预先切出固定大小的 Paged KV Cache Pool。单卡可用 KV 显存预算为：</p>
+<p>\[M_{\text{kv}} = \text{mem\_fraction\_static} \cdot M_{\text{total}} - M_{\text{weights}} - M_{\text{static\_overhead}}\]</p>
+<p>其中 $M_{\text{weights}}$ 为当前 TP 分片上的模型权重显存，$M_{\text{static\_overhead}}$ 包含上下文初始化及部分静态缓冲；而剩余的 $(1 - \text{mem\_fraction\_static}) \cdot M_{\text{total}}$ 则保留给<strong>前向动态激活张量（尤其是大 <code>--chunked-prefill-size</code> 时的临时 buffer）、NCCL 通信缓冲区以及 CUDA Graph 捕获池</strong>。</p>
+<p>若按单 token 全层 KV 占用 $b_{\text{tok}} = 2 \cdot L \cdot \frac{H_{\text{kv}}}{\text{TP}} \cdot D_{\text{head}} \cdot s_{\text{dtype}}$（MLA 架构则替换为压缩潜变量维度）估算，可容纳的总 KV token 数上限为：</p>
+<p>\[N_{\text{tokens,max}} = \left\lfloor \frac{M_{\text{kv}}}{b_{\text{tok}}} \right\rfloor\]</p>
+<p>因此，<strong>开启 <code>--chunked-prefill-size</code> 增大时，动态激活峰值上升，往往需要同步小幅下调 <code>--mem-fraction-static</code></strong>，避免运行时 OOM。</p>
+</div>
+<details class="problem-details"><summary>源码对照：mini-sglang ServerArgs 参数继承链与启动入口</summary><div class="details-body"><p>在 <code>mini-sglang</code> 中，CLI 启动参数被清晰地分层为三层不可变 <code>dataclass</code> 继承链，直接映射“引擎计算层 → 调度与缓存层 → HTTP 服务层”的职责划分：</p>
+<ol>
+<li><strong><code>EngineConfig</code>（<code>minisgl/engine/config.py</code>）</strong>：定义 <code>model_path</code>、<code>tp_info</code>、<code>dtype</code>、<code>max_running_req=256</code>、<code>attention_backend=&quot;auto&quot;</code>、<code>moe_backend=&quot;auto&quot;</code>、<code>cuda_graph_max_bs</code>、<code>page_size=1</code>、<code>memory_ratio=0.9</code>、<code>use_pynccl=True</code>。</li>
+<li><strong><code>SchedulerConfig(EngineConfig)</code>（<code>minisgl/scheduler/config.py</code>）</strong>：追加调度与缓存参数 <code>max_extend_tokens=8192</code>（即 Chunked Prefill 预算）、<code>cache_type=&quot;radix&quot;</code> 以及各子进程间 ZMQ IPC 地址。</li>
+<li><strong><code>ServerArgs(SchedulerConfig)</code>（<code>minisgl/server/args.py</code>）</strong>：追加 <code>server_host</code>、<code>server_port</code>、<code>num_tokenizer</code> 等服务参数，并通过 <code>parse_args()</code> 完成别名解析（如 <code>--model-path</code>/<code>--model</code>、<code>--tensor-parallel-size</code>/<code>--tp-size</code>、<code>--max-prefill-length</code>/<code>--max-extend-length</code>）与 <code>dtype=&quot;auto&quot;</code> 自动探测。</li>
+</ol>
+<p>生产级 SGLang 的 <code>sglang.srt.server_args.ServerArgs</code> 采用相同思想，在此基础上扩展了量化（<code>--quantization</code>）、DP Attention（<code>--enable-dp-attention</code> / <code>--dp-size</code>）、专家并行（<code>--ep-size</code>）、PD 分离（<code>--disaggregation-mode</code>）以及在线 Profiler 等百余项生产特性开关。</p>
+</div></details>
+<h3 id="13-docker-与-kubernetes-生产部署要点">1.3 Docker 与 Kubernetes 生产部署要点</h3>
+<p>在集群中交付 SGLang 服务时，通常基于官方镜像 <code>lmsysorg/sglang:&lt;version&gt;</code> 进行容器化封装，有四个工程细节极易引发隐蔽故障：</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>Docker 单机部署关键参数</h4>
+    <ul>
+      <li><strong>共享内存（SHM）</strong>：必须显式指定 <code>--ipc=host</code> 或大尺寸 <code>--shm-size 32g</code>。Docker 默认 64 MB <code>/dev/shm</code> 会导致多卡 NCCL 通信与 PyTorch/ZMQ IPC 直接崩溃。</li>
+      <li><strong>权重持久化与镜像锁定</strong>：挂载宿主模型缓存目录（<code>-v ~/.cache/huggingface:/root/.cache/huggingface</code>）避免反复拉取数十 GB 权重；生产环境锁定具体镜像 tag 而非 <code>latest</code>。</li>
+      <li><strong>多卡网络隔离</strong>：跨机部署时通常搭配 <code>--network=host</code> 及 RDMA 设备映射（<code>--device=/dev/infiniband</code>）并显式设置 <code>NCCL_IB_DISABLE</code> / <code>NCCL_SOCKET_IFNAME</code>。</li>
+    </ul></div>
+<div class="compare-card"><h4>Kubernetes 集群编排要点</h4>
+    <ul>
+      <li><strong>GPU 与 SHM 声明</strong>：<code>limits/requests</code> 中声明独占 <code>nvidia.com/gpu</code>，同时挂载 <code>emptyDir: { medium: Memory, sizeLimit: 32Gi }</code> 到 <code>/dev/shm</code>。</li>
+      <li><strong>三类健康探针分离</strong>：大模型加载权重与 CUDA Graph 捕获往往耗时 2~8 分钟，必须配置高容忍度的 <code>startupProbe</code>（探测 <code>/health</code>），待启动完成后再交由 <code>readinessProbe</code> 接入流量，避免 Kubelet 误杀重启死循环。</li>
+      <li><strong>前缀感知路由</strong>：多副本部署时，在 K8s Service 之前接入 SGLang Router（Cache-Aware Load Balancing），将同前缀请求稳定路由至同一副本以最大化 RadixAttention 命中率。</li>
+    </ul></div>
+</div>
+<pre><code class="hljs language-bash"><span class="hljs-comment"># 生产风格 Docker 单机启动示例（双卡 TP=2，锁定显存配额与 Chunked Prefill 预算）</span>
+docker run --gpus all \
+  --ipc=host --shm-size 32g \
+  -p 30000:30000 \
+  -v ~/.cache/huggingface:/root/.cache/huggingface \
+  -e HF_TOKEN=<span class="hljs-string">&quot;<span class="hljs-variable">${HF_TOKEN}</span>&quot;</span> \
+  lmsysorg/sglang:v0.4.6.post5-cu124 \
+  python3 -m sglang.launch_server \
+    --model-path Qwen/Qwen3-8B \
+    --dtype bfloat16 \
+    --tp-size 2 \
+    --mem-fraction-static 0.88 \
+    --chunked-prefill-size 4096 \
+    --host 0.0.0.0 \
+    --port 30000
+</code></pre>
+<hr>
+<h2 id="02-服务验证显存诊断与可控-benchmark"><span class="step-badge">02</span> 服务验证、显存诊断与可控 Benchmark</h2>
+<p>服务进程打印 <code>The server is fired up and ready to roll!</code> 仅说明初始化阶段未抛异常。进入生产压测前，必须依次完成<strong>接口连通性 → 显存与日志核查 → 控制变量基准压测</strong>三步验证。</p>
+<h3 id="21-最小请求验证与日志显存核查">2.1 最小请求验证与日志/显存核查</h3>
+<p>在另一个终端向 OpenAI 兼容接口 <code>/v1/chat/completions</code> 发送一条短请求。对 Qwen3 这类默认支持推理链的模型，首次连通性检查可关闭 thinking 模式以快速验证输出通路：</p>
+<pre><code class="hljs language-bash">curl --fail-with-body http://127.0.0.1:30000/v1/chat/completions \
+  -H <span class="hljs-string">&#x27;Content-Type: application/json&#x27;</span> \
+  -d <span class="hljs-string">&#x27;{
+    &quot;model&quot;: &quot;Qwen/Qwen3-8B&quot;,
+    &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;用一句话解释什么是 KV Cache。&quot;}],
+    &quot;max_tokens&quot;: 128,
+    &quot;chat_template_kwargs&quot;: {&quot;enable_thinking&quot;: false}
+  }&#x27;</span>
+</code></pre>
+<p>确认 <code>choices[0].message.content</code> 返回连贯文本后，立即回到服务端日志与 <code>nvidia-smi</code> 进行系统侧检查：</p>
+<div class="intuition-box"><p class="box-label">核心诊断点：显存高占用 ≠ 内存泄漏</p>
+<ol>
+<li><strong>静态 KV 池预分配</strong>：SGLang 在启动期即按 <code>--mem-fraction-static</code> 将剩余显存一次性预留给 Paged KV Pool，因此在无请求状态下 <code>nvidia-smi</code> 显示 85%~90% 占用完全正常，属于零碎片静态池设计，并非显存泄漏。</li>
+<li><strong>首条请求冷启动效应</strong>：首条请求可能触发内核 JIT 缓存、Tokenizer 初始化或初次内存页映射，因此所有性能测量之前必须执行<strong>统一口径的 Warmup</strong>。</li>
+<li><strong>三类首发故障速查</strong>：
+<ul>
+<li><strong>OOM</strong>：先区分发生在权重加载期（卡数/精度放不下，需增大 <code>--tp-size</code> 或启用受支持量化）还是运行/捕获期（下调 <code>--mem-fraction-static</code>、<code>--chunked-prefill-size</code> 或 <code>--cuda-graph-max-bs</code>）；</li>
+<li><strong>模型拉取失败</strong>：排查代理/镜像源、HuggingFace 访问令牌（Gated Model 权限）以及目标磁盘剩余空间；</li>
+<li><strong>端口冲突</strong>：修改服务端 <code>--port</code> 后，务必同步更新客户端与压测脚本目标端口。</li>
+</ul>
+</li>
+</ol>
+</div>
+<h3 id="22-可复现的端到端与微基准测试">2.2 可复现的端到端与微基准测试</h3>
+<p>确认服务健康后，在同一环境中执行官方 serving benchmark 工具检查延迟与吞吐（旧版本入口可能为 <code>sglang.bench_serving</code>，以当前安装版本的 <code>--help</code> 为准）：</p>
+<pre><code class="hljs language-bash">python3 -m sglang.benchmark.serving \
+  --backend sglang \
+  --host 127.0.0.1 --port 30000 \
+  --model Qwen/Qwen3-8B \
+  --dataset-name random \
+  --random-input-len 256 --random-output-len 64 \
+  --random-range-ratio 1 \
+  --num-prompts 80 --max-concurrency 4 \
+  --seed 42
+</code></pre>
+<p>上述参数固定了随机种子（<code>--seed 42</code>）、严格定长输入 256 / 输出 64（<code>--random-range-ratio 1</code> 表示长度上下界比例均为 1，消除序列长度波动引入的方差）、总请求数 80 与最大并发 4。解读结果时遵循三条硬规则：</p>
+<ol>
+<li><strong>先查完成率</strong>：确认成功请求数等于 <code>num-prompts</code>，存在超时或报错时的延迟/吞吐数据一律无效。</li>
+<li><strong>联动看三大核心指标</strong>：结合 Part 1 定义的 <strong>TTFT</strong>（首字延迟）、<strong>TPOT</strong>（逐字平均延迟）与 <strong>Output Throughput</strong>（系统输出吞吐）综合评估，避免单看吞吐忽略长尾交互体验。</li>
+<li><strong>随机负载不可替代精度评估</strong>：<code>--dataset-name random</code> 生成的随机 token 序列只衡量系统速度，切换量化（如 BF16 → FP8）或修改核心算子时，必须额外使用 GSM8K、MMLU 等评测集校验模型输出正确性。</li>
+</ol>
+<details class="problem-details"><summary>源码对照：mini-sglang 中的双层基准测试设计（端到端 Client vs CUDA 算子微基准）</summary><div class="details-body"><p>在 <code>mini-sglang</code> 源码的 <code>minisgl/benchmark/</code> 目录下，分别提供了服务层与算子层两套测量工具，体现了推理系统的标准分层验证思路：</p>
+<ul>
+<li><strong>端到端并发压测（<code>minisgl/benchmark/client.py</code>）</strong>：定义 <code>BenchmarkTrace</code>（到达时间戳、输入/输出长度）与 <code>BenchOneResult</code>（记录每个流式 chunk 到达的高精度时间戳列表 <code>tics</code>），通过异步 <code>AsyncOpenAI</code> 客户端维护 <code>inflight_counter</code> 与 <code>queue_counter</code>，精确还原真实到达分布下的 TTFT、ITL 与队列积压。</li>
+<li><strong>单算子 GPU 微基准（<code>minisgl/benchmark/perf.py</code>）</strong>：核心函数 <code>perf_cuda()</code> 使用 <code>torch.cuda.Event(enable_timing=True)</code> 在独立 CUDA Stream 上计时，并支持先将待测函数录制进 <code>torch.cuda.CUDAGraph</code> 连续回放 $N$ 次再取均值 <code>dur / (N * repetitions)</code>，以此剥离 Python 解释器与主机侧 Kernel Launch 抖动；上层 <code>compare_memory_kernel_perf()</code> 直接按 <code>memory_footprint / (dur * 1e6)</code> 换算访存型算子的实测显存带宽（GB/s），直观对照 HBM 硬件理论带宽上限。</li>
+</ul>
+</div></details>
+<p class="takeaway"><strong>工程法则：</strong>做配置对比实验时必须坚持<strong>单一变量原则</strong>——固定 GPU、SGLang 版本、输入输出分布、并发度与 Warmup 方式，每次只改变一个参数；测试 RadixAttention 缓存收益时，必须构造含共享长前缀的真实 workload 并确保两组实验从相同冷/热缓存状态启动。</p>
+<hr>
+<h2 id="03-profiling-工具链与-perfetto-trace-读图方法论"><span class="step-badge">03</span> Profiling 工具链与 Perfetto Trace 读图方法论</h2>
+<p>Benchmark 能够精确回答“<strong>系统哪里慢了（症状）</strong>”，却无法回答“<strong>为什么慢（根因）</strong>”。例如，TTFT 偏高既可能是调度队列积压，也可能是长 Prefill 计算耗时，甚至可能是前缀缓存未命中或 CPU 组包阻塞。</p>
+<ul>
+<li><strong>Benchmark 是黑盒测量</strong>：从请求侧统计 TTFT、TPOT、ITL 与吞吐。</li>
+<li><strong>Profiling 是白盒观测</strong>：向运行时的 CPU 线程、GPU Stream 与通信库插桩，记录每个算子与 CUDA Kernel 的起止时间戳和依赖关系。</li>
+<li><strong>三者分工</strong>：<strong>Profiler 负责采集，Trace 是记录下的原始事件数据，Viewer（Perfetto / Nsight GUI）负责时间线渲染与交互分析。</strong></li>
+</ul>
+<h3 id="31-推理系统三层-profiling-工具链">3.1 推理系统三层 Profiling 工具链</h3>
+<p>不同粒度的瓶颈需要匹配不同层级的剖析工具，切忌“拿显微镜找架构瓶颈”或“拿望远镜看共享内存 bank 冲突”：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>工具</th>
+<th>观测层级</th>
+<th>核心能力与轨道信息</th>
+<th>典型排查场景与触发方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>torch.profiler</code> + Perfetto</strong></td>
+<td>Python / ATen 算子 → CUDA Kernel</td>
+<td>完整关联 Python 调用栈、PyTorch Operator、<code>cudaLaunchKernel</code> 与 GPU Kernel 执行块；支持 JSON/gzip 直接拖入 <code>ui.perfetto.dev</code></td>
+<td>排查 Python 调度气泡、多余小算子（如独立 <code>fill_</code>/<code>copy_</code>）、隐式同步点。SGLang 支持服务端设置 <code>SGLANG_TORCH_PROFILER_DIR=/tmp/prof</code> 后，通过 <code>/start_profile</code> 与 <code>/stop_profile</code> 接口或 <code>sglang.benchmark.serving --profile</code> 在线抓短窗 Trace</td>
+</tr>
+<tr>
+<td><strong>Nsight Systems (<code>nsys</code>)</strong></td>
+<td>全系统时间线（OS / CPU / GPU / NCCL）</td>
+<td>捕获多进程 CPU 线程调度、ZMQ/IPC 系统调用、CUDA API、多 GPU Stream、<strong>NCCL 通信轨道（AllReduce / AllGather / AllToAll）</strong>与 NVTX 范围标记</td>
+<td>排查多卡 TP/EP 通信掩盖不足、Rank 间负载不均（Straggler）、CUDA Graph Replay 开销与多进程调度延迟。常用：<code>nsys profile -t cuda,nvtx,osrt,cudnn,cublas --cuda-graph-trace=node ...</code></td>
+</tr>
+<tr>
+<td><strong>Nsight Compute (<code>ncu</code>)</strong></td>
+<td>单个 CUDA Kernel 微架构内部</td>
+<td>统计 Warp Occupancy、Roofline 算术强度、HBM/L2 命中率、Tensor Core 利用率、寄存器溢出与 Shared Memory Bank Conflict</td>
+<td>已经通过 Perfetto/<code>nsys</code> 锁定特定热点 Kernel（如自定义 MoE/Attention 核函数）后，进行底层指令与访存级调优。常用：<code>ncu --set full --kernel-name &lt;regex&gt; ...</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="32-perfetto-trace-读图核心信号与-stall-诊断">3.2 Perfetto Trace 读图核心信号与 Stall 诊断</h3>
+<p>打开 Perfetto 时间线后，横轴是微秒级时间，纵轴按进程/线程（CPU 轨道）与 CUDA Stream（GPU 轨道）分层展开；色块宽度代表持续时间（Duration），虚线（Flow Arrows）把主机侧的 Kernel 提交事件与设备侧的实际执行块连接起来。读图时优先聚焦四个核心信号：</p>
+<figure class="book-figure"><img src="../assets/images/part4/2-1-Trace%E6%97%B6%E9%97%B4%E7%BA%BF%E8%AF%BB%E5%9B%BE%E7%A4%BA%E6%84%8F.png" alt="Trace 时间线读图示意：CPU 提交与 GPU 执行异步分离，展示长 Kernel、高频小 Kernel、Stream 空隙以及多 Stream 重叠执行" loading="lazy" /><figcaption>Trace 时间线读图示意：CPU 提交与 GPU 执行异步分离，展示长 Kernel、高频小 Kernel、Stream 空隙以及多 Stream 重叠执行</figcaption></figure>
+<ol>
+<li><strong>长耗时单事件（Long Kernels）</strong>：占据时间线主体宽度的大块 GEMM、Prefill Attention 或长尾 NCCL AllReduce，决定计算或通信上限。</li>
+<li><strong>高频重复小事件（High-frequency Small Kernels）</strong>：单次耗时仅数微秒，但若出现在每一层 Transformer（例如 60+ 层）或每一个 Decode 步中，累计的 Launch Overhead 与串行延迟会积少成多。</li>
+<li><strong>GPU 时间线空隙（Stalls / Bubbles）定位清单</strong>：
+<ul>
+<li><strong>CPU-Bound Launch Stall</strong>：GPU Stream 出现空白期间，对应时间窗口的 CPU 轨道持续繁忙（如 Python 调度构建 Metadata、Tokenizer/Detokenizer 争抢 GIL 或未开启 Overlap 调度），GPU 在“等 CPU 派活”。</li>
+<li><strong>隐式 Host-Device 同步（Implicit Sync）</strong>：CPU 轨道出现漫长的 <code>cudaStreamSynchronize</code> / <code>cudaMemcpyDtoH</code>，常见诱因是在前向热路径中调用了 <code>tensor.item()</code>、<code>.cpu()</code>、Python 标量分支判断或动态显存重分配。</li>
+<li><strong>NCCL 通信阻塞</strong>：某一张卡的计算微幅滞后（Straggler）导致其余所有 Rank 的 NCCL Stream 长时间停留在 <code>ncclKernel_AllReduce</code> 等待屏障对齐。</li>
+</ul>
+</li>
+<li><strong>多 Stream 重叠与关键路径（Overlap &amp; Critical Path）</strong>：如图中 Stream 0 出现空隙的时段，Stream 1 仍在执行计算或通信。<strong>把所有 Kernel 的 Duration 简单累加绝不等于端到端请求延迟</strong>；真正决定完成时间的是存在严格前后依赖的<strong>关键路径（Critical Path）</strong>。非关键路径上的算子即使优化一半，端到端耗时也可能纹丝不动。</li>
+</ol>
+<h3 id="33-科学-profiling-闭环从症状到验证">3.3 科学 Profiling 闭环：从症状到验证</h3>
+<p>避免“盲目看 Trace 凭感觉改代码”，标准工程流程严格遵循四步闭环：</p>
+<figure class="book-figure"><img src="../assets/images/part4/2-2-Profiling%E4%BB%8E%E7%97%87%E7%8A%B6%E5%88%B0%E9%AA%8C%E8%AF%81.png" alt="Profiling 从症状到验证的闭环流程：固定环境与负载、按指标提假设、借 Trace 映射源码、单点修改后关闭 Profiler 做端到端压测与精度验证" loading="lazy" /><figcaption>Profiling 从症状到验证的闭环流程：固定环境与负载、按指标提假设、借 Trace 映射源码、单点修改后关闭 Profiler 做端到端压测与精度验证</figcaption></figure>
+<ol>
+<li><strong>固定环境明确症状</strong>：锁定模型、硬件、版本、输入输出分布与并发度，明确异常指标是 TTFT、TPOT 还是吞吐。</li>
+<li><strong>提出可证伪假设</strong>：TTFT 高优先排查排队等待、Prefix Cache 命中率与 Prefill 计算；TPOT 抖动优先检查是否被大块 Prefill 抢占或调度同步阻塞；吞吐上不去优先核对有效 Batch Size、KV 水位驱逐与通信占比。</li>
+<li><strong>同条件短窗采样映射代码</strong>：在相同 Rank、相同推理阶段（区分 Prefill 步与稳态 Decode 步）仅抓取数步至数十步的短 Trace（避免磁盘 I/O 与 Profiler 自身插桩扭曲真实行为），将异常色块精确对应到源码行。</li>
+<li><strong>单点修改并关闭 Profiler 复测</strong>：验证目标 Kernel 开销确实下降后，<strong>必须彻底关闭 Profiler</strong>，在完全一致的负载条件下重跑端到端 Benchmark，并补做输出正确性回归检查。若证据不支持原假设，则回到第 2 步修正假设。</li>
+</ol>
+<hr>
+<h2 id="04-真实案例剖析sglang-pr-13587-消除多余-padding-kernel"><span class="step-badge">04</span> 真实案例剖析：SGLang PR #13587 消除多余 Padding Kernel</h2>
+<p>理论流程需要落地到真实生产代码。下面沿着 SGLang Core Maintainer <strong>BBuf</strong> 提交并合并的 <a href="https://github.com/sgl-project/sglang/pull/13587">PR #13587</a>（Kimi K2 性能优化系列，2025-11-21 合并），完整复盘一次高质量性能优化从假设、Trace 证据、源码修改到端到端验证的全过程。</p>
+<h3 id="41-症状与假设moe-对齐阶段是否多跑了一次-fill">4.1 症状与假设：MoE 对齐阶段是否多跑了一次 <code>fill_</code>？</h3>
+<p>在 MoE（Mixture-of-Experts）模型的前向路径中，Router 将 Batch 内的 token 路由到各个 Expert 后，为了匹配后续 Grouped GEMM / Block-wise 矩阵乘的硬件对齐要求，必须调用 <code>moe_align_block_size()</code> 将每个 Expert 分配到的 token 槽位补齐到 <code>block_size</code> 的整数倍。例如某 Expert 分配到 3 个 token、而 <code>block_size = 4</code> 时，末尾需要填入 1 个无效 token 哨兵值（<code>topk_ids.numel()</code>），后续计算核函数会自动忽略该位置。</p>
+<p>审查优化前的代码发现，实现依据 buffer 长度拆出了两条分支：</p>
+<ul>
+<li>当 <code>sorted_ids.shape[0] &lt;= 4096</code> 时，直接由 <code>sgl_moe_align_block_size</code> CUDA Kernel 在内部顺带完成 padding；</li>
+<li>当 <code>sorted_ids.shape[0] &gt; 4096</code>（高并发或大 top-k 场景常触发）时，Python 层先调用 <code>sorted_ids.fill_(topk_ids.numel())</code> 独立启动一次 PyTorch 填充 Kernel，再启动 <code>sgl_moe_align_block_size</code>。</li>
+</ul>
+<p>由此提出一个<strong>清晰、可证伪的假设</strong>：既然底层 alignment kernel 已经内置了 padding 能力，能否直接统一由它接管大 buffer 路径的 padding，从而消除一次独立的 <code>fill_</code> GPU Kernel 启动与全量显存写开销？</p>
+<h3 id="42-精读-before-after-原始-trace">4.2 精读 Before / After 原始 Trace</h3>
+<p>对比作者在 PR 中贴出的 <code>main</code>（Before）与 <code>PR</code>（After）两张真实 Trace 截图。读图时先在时间线上定位同一段 MoE alignment 区间（<code>void moe_align_bl...</code> 所在行），并直接读取顶部蓝线标尺的微秒数值——<strong>切勿仅凭截图缩放比例后的色块像素宽度做视觉误判</strong>。</p>
+<figure class="book-figure"><img src="../assets/images/part4/2-3-PR13587%E5%8E%9F%E5%A7%8BTraceBefore.png" alt="PR #13587 Before（main 分支）原始 Trace 截图：moe_align_block_size 前存在独立的 void at:... 填充核函数，区间总耗时 7.854 μs" loading="lazy" /><figcaption>PR #13587 Before（main 分支）原始 Trace 截图：moe_align_block_size 前存在独立的 void at:... 填充核函数，区间总耗时 7.854 μs</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/part4/2-3-PR13587%E5%8E%9F%E5%A7%8BTraceAfter.png" alt="PR #13587 After（PR 分支）原始 Trace 截图：独立的 fill_ 核函数消失，区间直接从 moe_align_block_size 开始，总耗时降至 6.544 μs" loading="lazy" /><figcaption>PR #13587 After（PR 分支）原始 Trace 截图：独立的 fill_ 核函数消失，区间直接从 moe_align_block_size 开始，总耗时降至 6.544 μs</figcaption></figure>
+<ul>
+<li><strong>Before（<code>main</code>）</strong>：蓝色选区起点存在一个 <code>void at:...</code> 色块（即 <code>sorted_ids.fill_()</code> 触发的 ATen Fill Kernel），随后才是 <code>void moe_align_bl...</code> 及后续算子，整段耗时 <strong>7.854 μs</strong>。</li>
+<li><strong>After（PR）</strong>：前置 <code>void at:...</code> 色块完全消失，选区直接从 <code>void moe_align_bl...</code> 起跑，整段耗时降至 <strong>6.544 μs</strong>。</li>
+<li><strong>局部收益</strong>：节省约 <strong>1.31 μs</strong>，该局部路径耗时下降约 <strong>16.7%</strong>。padding 工作本身并未被省略，而是融合进了已有 alignment kernel 内部，省下了额外 Kernel 的启动延迟（Launch Latency）与额外一次全局显存写遍历。</li>
+</ul>
+<h3 id="43-源码-diff-与正确性边界核验">4.3 源码 Diff 与正确性边界核验</h3>
+<p>合并提交 <a href="https://github.com/sgl-project/sglang/commit/bfcf15a129fd4e26ef8d4af140f30cbcf02a6696"><code>bfcf15a</code></a> 的 Python 层改动极其克制，仅数行核心变更：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># Before</span>
+fuse_sorted_ids_padding = sorted_ids.shape[<span class="hljs-number">0</span>] &lt;= <span class="hljs-number">4096</span>
+<span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> fuse_sorted_ids_padding:
+    sorted_ids.fill_(topk_ids.numel())
+sgl_moe_align_block_size(..., fuse_sorted_ids_padding)
+
+<span class="hljs-comment"># After</span>
+sgl_moe_align_block_size(..., <span class="hljs-literal">True</span>)
+</code></pre>
+<p>做 Kernel 融合或删除预处理时，最危险的陷阱是“误删必需初始化导致读取脏显存”。回溯同版本底层 CUDA 实现 <code>sgl-kernel/csrc/moe/moe_align_kernel.cu</code> 可确认：当最后一个布尔参数 <code>pad_sorted_token_ids</code> 为 <code>true</code> 时，CUDA 核函数内部会显式把每个 Expert 末尾的 padding 槽位写入 <code>numel</code>（无效 token 标记）。因此，<strong>被消除的只是多余的独立 Kernel 执行路径，正确性依赖的哨兵填充语义被完整保留</strong>。</p>
+<h3 id="44-回到端到端-benchmark为何局部快-167整机只快-11">4.4 回到端到端 Benchmark：为何局部快 16.7%，整机只快 1.1%？</h3>
+<p>作者在 <a href="https://github.com/sgl-project/sglang/pull/13587#issuecomment-3558359315">Benchmark 记录</a> 中使用 <strong>DeepSeek-R1、TP8</strong>，固定输入与输出长度均为 <code>1,000</code>、<code>random-range-ratio=1</code>，每组先跑 5 条 Warmup 请求，并在四个并发档位下完整汇报了对比结果：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:right">最大并发</th>
+<th style="text-align:right">请求数</th>
+<th style="text-align:right">Output Throughput: main → PR (tok/s)</th>
+<th style="text-align:right">吞吐变化</th>
+<th style="text-align:right">Mean TPOT: main → PR (ms)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:right">1</td>
+<td style="text-align:right">5</td>
+<td style="text-align:right">105.806 → 105.542</td>
+<td style="text-align:right">−0.25%</td>
+<td style="text-align:right">9.067 → 9.164</td>
+</tr>
+<tr>
+<td style="text-align:right">4</td>
+<td style="text-align:right">20</td>
+<td style="text-align:right">372.914 → 373.976</td>
+<td style="text-align:right">+0.28%</td>
+<td style="text-align:right">10.243 → 10.211</td>
+</tr>
+<tr>
+<td style="text-align:right">16</td>
+<td style="text-align:right">80</td>
+<td style="text-align:right">1,049.407 → 1,060.126</td>
+<td style="text-align:right">+1.02%</td>
+<td style="text-align:right">14.590 → 14.482</td>
+</tr>
+<tr>
+<td style="text-align:right">32</td>
+<td style="text-align:right">160</td>
+<td style="text-align:right">1,657.395 → 1,675.659</td>
+<td style="text-align:right">+1.10%</td>
+<td style="text-align:right">18.158 → 18.030</td>
+</tr>
+</tbody>
+</table></div>
+<p>同时，PR 正文附上了 GSM8K 精度评测结果：完成 1,319 道题，accuracy 达到 <code>0.938</code>，<code>invalid</code> 为 <code>0</code>。需客观指出的是，该记录验证了修改后模型输出处于正常精度区间，但由于未附带同环境 <code>main</code> 分支的成对 GSM8K 对照数值，严谨起见不能仅凭单组分数宣称两版本数值完全等价。</p>
+<div class="formula-card"><p class="box-label">公式推导：Amdahl 定律解释局部加速与端到端收益的落差</p>
+<p>设目标优化路径（全模型所有 MoE 层的 <code>moe_align_block_size</code> 合计）在原始单步端到端耗时中的占比为 $f$，局部加速比为 $S_{\text{local}} = \frac{7.854}{6.544} \approx 1.200$（耗时降低 $16.7\%$）。由 <strong>Amdahl 定律</strong>，端到端理论加速比为：</p>
+<p>\[S_{\text{e2e}} = \frac{1}{(1 - f) + \frac{f}{S_{\text{local}}}}\]</p>
+<p>当并发度提升至 32 时，实测端到端吞吐提升 $+1.10\%$（$S_{\text{e2e}} \approx 1.011$），反推该路径在整步计算中的有效时间占比为：</p>
+<p>\[f = \frac{1 - \frac{1}{S_{\text{e2e}}}}{1 - \frac{1}{S_{\text{local}}}} \approx \frac{1 - 0.9891}{1 - 0.8333} \approx 6.5\%\]</p>
+<p>而在并发为 1 时，单步激活的 token 数极少，<code>sorted_ids.shape[0]</code> 本身大多未超过 <code>4096</code>（本来就走融合分支），因此 −0.25% 完全属于测试波动；随着并发升至 16/32，更多 MoE 层越过 <code>4096</code> 阈值并受益于消除 <code>fill_</code>，端到端收益才稳定浮现至 <strong>+1.0% ~ +1.1%</strong>。在大型推理引擎中，<strong>持续叠加数十个这类 +1% 级别且无副作用的小范围精准优化，正是 SGLang 保持极致吞吐的工程常态</strong>。</p>
+</div>
+<hr>
+<h2 id="05-sglang-开源-pr-工作流与工程协作规范"><span class="step-badge">05</span> SGLang 开源 PR 工作流与工程协作规范</h2>
+<p>掌握部署与 Profiling 后，发现过期文档、复现配置 Bug 或定位某个热点算子瓶颈，都可以直接转化为向 SGLang 社区提交的高价值 PR。高质量的开源协作本质上是<strong>降低维护者的理解成本、验证成本与长期维护风险</strong>。</p>
+<h3 id="51-开源协作的三条底线">5.1 开源协作的三条底线</h3>
+<ol>
+<li><strong>定义明确的问题并附可复现证据</strong>：
+<ul>
+<li><strong>性能优化类</strong>：必须在相同硬件、模型、版本和负载下给出修改前后的 Profiling Trace 与端到端 Benchmark，清晰标明收益生效的负载区间。</li>
+<li><strong>Bug 修复类</strong>：提供最小复现脚本、完整报错日志、模型名称、GPU 型号、SGLang commit hash、启动命令，以及“预期行为 vs 实际结果”。</li>
+</ul>
+</li>
+<li><strong>大改动先议后做（RFC / Issue 先行）</strong>：涉及新特性、公开 API/CLI 变更或架构重构，先在 Issue 或 RFC 中对齐使用场景、改动范围与技术方案，避免闭门造车导致返工；错别字、失效链接或清晰的小 Bug 修复可直接开 PR。</li>
+<li><strong>严控 PR Scope 与 AI 辅助责任边界</strong>：单个 PR 只解决一个独立问题，修调度器 Bug 时严禁顺手全局格式化整个目录。使用 AI 编码辅助时，提交者仍对每一行 diff 负全责——必须亲自通读逻辑、执行实测并如实标注未测试边界；严禁提交未经验证的“agent slop”或批量生成低质量 PR，避免消耗社区宝贵的 Review 精力与 GPU CI 算力。</li>
+</ol>
+<h3 id="52-一个-pr-的完整生命周期">5.2 一个 PR 的完整生命周期</h3>
+<figure class="book-figure"><img src="../assets/images/part4/3-1-%E4%B8%80%E4%B8%AAPR%E6%80%8E%E6%A0%B7%E8%B5%B0%E5%88%B0%E5%90%88%E5%B9%B6.png" alt="SGLang 开源 PR 生命周期：从 Fork、特性分支、本地检查与提交 PR，到自动 CI、Review 往返及最终合并" loading="lazy" /><figcaption>SGLang 开源 PR 生命周期：从 Fork、特性分支、本地检查与提交 PR，到自动 CI、Review 往返及最终合并</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>核心动作</th>
+<th>工程保护机制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>1. Fork</strong></td>
+<td>在个人 GitHub 账号下建立 <code>sgl-project/sglang</code> 副本</td>
+<td>无上游直接写权限也能独立开发并提出合并请求</td>
+</tr>
+<tr>
+<td><strong>2. Branch</strong></td>
+<td>从上游最新 <code>main</code> 切出语义化特性分支（如 <code>fix/cookbook-qwen3-cmd</code>）</td>
+<td>隔离不同任务，避免多个不相关修改互相污染</td>
+</tr>
+<tr>
+<td><strong>3. Local Dev &amp; Check</strong></td>
+<td>编码、运行 <code>pre-commit</code> 与针对性单测，逐行自查 <code>git diff</code></td>
+<td>在推给上游前消灭格式错误、语法低级缺陷与冗余改动</td>
+</tr>
+<tr>
+<td><strong>4. Open PR</strong></td>
+<td>推送至个人 Fork 分支并向上游 <code>main</code> 发起 PR，按模板填写说明</td>
+<td>沉淀“改了什么、为何改、如何验证”的可审计工程记录</td>
+</tr>
+<tr>
+<td><strong>5. CI &amp; Review</strong></td>
+<td>响应自动检查（含 GPU CI <code>run-ci</code>）与维护者审阅意见，在原分支追加提交</td>
+<td>守住回归底线、设计一致性与代码长期可维护性</td>
+</tr>
+<tr>
+<td><strong>6. Merge</strong></td>
+<td>取得维护者 Approval 且必要检查通过后，由维护者 Squash/Merge 入主线</td>
+<td>仅允许经双重校验的改动进入共享主线</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="53-gitpre-commit单测与-cireview-实战清单">5.3 Git、Pre-commit、单测与 CI/Review 实战清单</h3>
+<p>规范的本地开发与提交流程如下：</p>
+<pre><code class="hljs language-bash"><span class="hljs-comment"># 1. 保持本地与上游主线同步，避免基于过期 commit 开发导致合并冲突</span>
+git remote add upstream https://github.com/sgl-project/sglang.git  <span class="hljs-comment"># 首次配置</span>
+git fetch upstream
+git checkout -b fix/your-topic-name upstream/main
+
+<span class="hljs-comment"># 2. 开发完成后运行项目预提交钩子（自动检查 Ruff/Black/isort/clang-format 等）</span>
+pip install pre-commit
+pre-commit install
+pre-commit run --all-files
+
+<span class="hljs-comment"># 3. 针对修改模块运行本地单元测试与回归测试（示例路径，以最新 Contribution Guide 为准）</span>
+pytest <span class="hljs-built_in">test</span>/srt/test_your_module.py -v
+
+<span class="hljs-comment"># 4. 提交前逐行检查 diff，确认无无关调试代码或格式化噪声</span>
+git diff --<span class="hljs-built_in">stat</span>
+git add &lt;changed-files&gt;
+git commit -m <span class="hljs-string">&quot;fix: concise description of what and why&quot;</span>
+git push -u origin fix/your-topic-name
+</code></pre>
+<p>开出 PR 后，进入 <strong>PR 描述、CI 与 Review 往返</strong>阶段，以下细节决定合并效率：</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>高信噪比 PR 描述三要素</h4>
+    <ul>
+      <li><strong>Motivation（原问题）</strong>：给出具体失效场景（如某模型某硬件下的过期命令、报错堆栈或性能热点）。</li>
+      <li><strong>Modifications（核心改动）</strong>：简述代码变更点与设计权衡，方便 Reviewer 快速建立心智模型。</li>
+      <li><strong>Verification（实测证据）</strong>：按改动类型附对应证据（文档预览、单测输出、Benchmark 表格、精度评测）。<strong>若无对应 GPU 硬件实测，必须直白声明</strong>，绝不把“文档构建通过”包装成“部署验证通过”。</li>
+    </ul></div>
+<div class="compare-card"><h4>CI 触发与 Review 协作纪律</h4>
+    <ul>
+      <li><strong>GPU CI 权限与 <code>run-ci</code></strong>：SGLang 的 GPU 测试集群受成本与安全限制，外部 PR 默认不会自动跑完所有 GPU 套件，需由维护者添加 <code>run-ci</code> 标签触发。未启动时礼貌请维护者协助即可。</li>
+      <li><strong>日志排错拒绝盲目重跑</strong>：CI 失败先精读日志，区分真实代码回归与偶发环境抖动；严禁不看日志反复触发重跑。</li>
+      <li><strong>原分支追加提交</strong>：收到 Review 意见后逐条回复（若有技术分歧，用源码与实测数据讨论），修改完成后直接 <code>git push</code> 到<strong>同一个分支</strong>即可自动更新 PR，切勿关闭重开。注意：每次新增 commit 后旧的绿色检查不再代表新代码状态，需重新验证；CI 全绿也不等于自动合并，需等待维护者最终审批。</li>
+    </ul></div>
+</div>
+<h3 id="54-从易到难的首次贡献路径">5.4 从易到难的首次贡献路径</h3>
+<p>不必一开始就挑战复杂算子或调度内核，可以按能力边界循序渐进切入 <a href="https://github.com/sgl-project/sglang/issues">SGLang Issues</a> 与主仓库 <code>docs/cookbook/</code>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>贡献梯度</th>
+<th>典型任务</th>
+<th>交付到什么程度即具备合并价值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>L1 · 修复文档</strong></td>
+<td>修正拼写错误、失效链接或过期启动参数</td>
+<td>对照 <code>docs/CONTRIBUTING.md</code> 本地检查渲染页面无误</td>
+</tr>
+<tr>
+<td><strong>L2 · 补充 Cookbook</strong></td>
+<td>为新模型或新硬件组合补写部署 recipe</td>
+<td>记录真实跑通的模型版本、GPU、SGLang 版本、完整命令与实测接口/性能验证</td>
+</tr>
+<tr>
+<td><strong>L3 · 最小复现与定位</strong></td>
+<td>针对社区疑难 Issue 缩小排查边界</td>
+<td>提供可复现脚本、清晰日志或 Profiling Trace 定位到具体模块，即使暂未附修复代码也极有价值</td>
+</tr>
+<tr>
+<td><strong>L4 · 修复 Bug / 微优化</strong></td>
+<td>解决调度、缓存、路由或算子调用缺陷</td>
+<td>说明根因、给出紧致 scope 的修改，并补充<strong>修复前失败、修复后通过</strong>的回归测试用例</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="06-实战自检与思考题"><span class="step-badge">06</span> 实战自检与思考题</h2>
+<p>完成本章后，建议结合实际 GPU 环境与源码完成以下 6 项检验练习（点击展开查看参考工程思路）：</p>
+<details class="problem-details"><summary>练习 1–2：Cookbook 实操部署与单一变量对照实验</summary><div class="details-body"><ol>
+<li><strong>完整走通一份 Recipe</strong>：在可用 GPU 上从 SGLang Cookbook 选择匹配的模型 recipe，完成服务启动、<code>/v1/chat/completions</code> 请求验证与 <code>sglang.benchmark.serving</code> 压测，完整记录 recipe 链接、GPU 型号、SGLang 版本、启动命令以及成功率、TTFT、TPOT 与输出吞吐。</li>
+<li><strong>单一变量消融对比</strong>：仅调整一个参数（如在 Hopper/Ada 架构上对比 BF16 与官方 FP8 权重，或开关 <code>--disable-radix-cache</code>），严格保持相同输入分布、并发数与 Warmup，测缓存时构造带共享长前缀的请求并重置缓存状态，重复多次用量化数据给出结论（“当前负载下无显著收益”同样是有效的工程结论）。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>练习 3–5：Profiling 假设推演、多 Stream 重叠与对照实验设计</summary><div class="details-body"><ol start="3">
+<li><strong>TTFT 升高的假设拆解</strong>：若压测显示 TTFT 显著升高，常见竞争假设包括：① 请求在调度队列中排队等待（查看 Scheduler 排队指标、CPU 调度轨道与并发度）；② Prefill 计算变慢（检查 Prefill 步长 Kernel 耗时、有效 <code>chunked-prefill-size</code> 及是否误退化到低效注意力后端）；③ RadixCache 前缀未命中导致重复 Prefill（核对前缀命中率日志与驱逐计数）；④ 通信/Host-Device 同步阻塞（检查 NCCL 轨道与 <code>cudaStreamSynchronize</code>）。</li>
+<li><strong>单 Stream 空隙与局部加速陷阱</strong>：单个 GPU Stream 出现空隙并不代表整张 GPU 空闲——需同时核对其他 Compute Stream 与 NCCL Stream 是否正处于重叠执行（Overlap）状态；局部算子耗时显著下降未必带来等比例端到端提升，既受 <strong>Amdahl 定律</strong>（该算子在关键路径总耗时中的占比 $f$）约束，也取决于它是否位于关键路径上或原本就被异步重叠掩盖。</li>
+<li><strong>可信的前后对比方案</strong>：固定硬件拓扑、驱动/CUDA/SGLang commit、模型权重、定长或同 seed 随机分布、并发度与 Warmup 次数；<strong>仅在定位期短窗开启 Profiler，采集端到端吞吐与延迟数据时必须彻底关闭 Profiler</strong>；性能侧多轮取均值与分位数（P50/P99），正确性侧除连通性检查外，涉及数值/算子/量化改动必须执行成对基准精度对比（如 GSM8K/MMLU 或输出 logit 误差校验）。</li>
+</ol>
+</div></details>
+<details class="problem-details"><summary>练习 6–7：开源 PR 自查与异常场景应对</summary><div class="details-body"><ol start="6">
+<li><strong>无对照基准是否有效？</strong> 某项优化在更换更强 GPU 且缩短输入长度后吞吐翻倍，<strong>完全不能证明代码改动有效</strong>——更换硬件与缩短序列长度同时改变了算力上限与计算量，破坏了控制变量原则，必须退回原 GPU 与相同负载重测 <code>main</code> vs PR。</li>
+<li><strong>外部 PR 的 CI 未启动如何处理？</strong> 先确认本地 <code>pre-commit</code> 与相关 CPU/单卡测试已通过、PR 描述清晰完备，然后在 PR 评论区礼貌说明改动范围并请对应模块的维护者协助添加 <code>run-ci</code> 标签；待运行后仔细阅读失败日志定位原因，严禁盲目请求重跑。</li>
+</ol>
+</div></details>
+<h2 id="参考资料">参考资料</h2>
+<ul>
+<li><a href="https://docs.sglang.io/cookbook/intro">SGLang Cookbook</a> &amp; <a href="https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen3">Qwen3 Recipe</a></li>
+<li><a href="https://docs.sglang.io/docs/advanced_features/server_arguments">SGLang Server Arguments</a> &amp; <a href="https://docs.sglang.io/docs/developer_guide/bench_serving">Bench Serving Guide</a></li>
+<li><a href="https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling">SGLang Benchmark &amp; Profiling Guide</a></li>
+<li><a href="https://github.com/sgl-project/sglang/pull/13587">SGLang PR #13587（BBuf）</a> &amp; <a href="https://github.com/sgl-project/sglang/commit/bfcf15a129fd4e26ef8d4af140f30cbcf02a6696">合并 Commit <code>bfcf15a</code></a></li>
+<li><a href="https://docs.sglang.io/docs/developer_guide/contribution_guide">SGLang Contribution Guide</a> &amp; <a href="https://github.com/sgl-project/sglang/blob/main/docs/CONTRIBUTING.md">文档贡献说明</a></li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../p3-pd-disagg/"><span class="pager-dir">← 上一章 (Part 3.3)</span><span class="pager-title">Prefill/Decode 分离</span></a>
+        <div></div>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#01-sglang-cookbook-与生产级参数调优">01 SGLang Cookbook 与生产级参数调优</a></li><li class="toc-h3"><a href="#11-以-qwen3-recipe-为例拆解启动决策">1.1 以 Qwen3 Recipe 为例拆解启动决策</a></li><li class="toc-h3"><a href="#12-生产环境高频调优参数矩阵">1.2 生产环境高频调优参数矩阵</a></li><li class="toc-h3"><a href="#13-docker-与-kubernetes-生产部署要点">1.3 Docker 与 Kubernetes 生产部署要点</a></li><li class="toc-h2"><a href="#02-服务验证显存诊断与可控-benchmark">02 服务验证、显存诊断与可控 Benchmark</a></li><li class="toc-h3"><a href="#21-最小请求验证与日志显存核查">2.1 最小请求验证与日志/显存核查</a></li><li class="toc-h3"><a href="#22-可复现的端到端与微基准测试">2.2 可复现的端到端与微基准测试</a></li><li class="toc-h2"><a href="#03-profiling-工具链与-perfetto-trace-读图方法论">03 Profiling 工具链与 Perfetto Trace 读图方法论</a></li><li class="toc-h3"><a href="#31-推理系统三层-profiling-工具链">3.1 推理系统三层 Profiling 工具链</a></li><li class="toc-h3"><a href="#32-perfetto-trace-读图核心信号与-stall-诊断">3.2 Perfetto Trace 读图核心信号与 Stall 诊断</a></li><li class="toc-h3"><a href="#33-科学-profiling-闭环从症状到验证">3.3 科学 Profiling 闭环：从症状到验证</a></li><li class="toc-h2"><a href="#04-真实案例剖析sglang-pr-13587-消除多余-padding-kernel">04 真实案例剖析：SGLang PR #13587 消除多余 Padding Kernel</a></li><li class="toc-h3"><a href="#41-症状与假设moe-对齐阶段是否多跑了一次-fill">4.1 症状与假设：MoE 对齐阶段是否多跑了一次 fill_？</a></li><li class="toc-h3"><a href="#42-精读-before-after-原始-trace">4.2 精读 Before / After 原始 Trace</a></li><li class="toc-h3"><a href="#43-源码-diff-与正确性边界核验">4.3 源码 Diff 与正确性边界核验</a></li><li class="toc-h3"><a href="#44-回到端到端-benchmark为何局部快-167整机只快-11">4.4 回到端到端 Benchmark：为何局部快 16.7%，整机只快 1.1%？</a></li><li class="toc-h2"><a href="#05-sglang-开源-pr-工作流与工程协作规范">05 SGLang 开源 PR 工作流与工程协作规范</a></li><li class="toc-h3"><a href="#51-开源协作的三条底线">5.1 开源协作的三条底线</a></li><li class="toc-h3"><a href="#52-一个-pr-的完整生命周期">5.2 一个 PR 的完整生命周期</a></li><li class="toc-h3"><a href="#53-gitpre-commit单测与-cireview-实战清单">5.3 Git、Pre-commit、单测与 CI/Review 实战清单</a></li><li class="toc-h3"><a href="#54-从易到难的首次贡献路径">5.4 从易到难的首次贡献路径</a></li><li class="toc-h2"><a href="#06-实战自检与思考题">06 实战自检与思考题</a></li><li class="toc-h2"><a href="#参考资料">参考资料</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

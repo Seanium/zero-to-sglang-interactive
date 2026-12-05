@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RadixAttention 与前缀缓存（含源码） · Zero-to-SGLang 交互精学版</title>
+  <meta name="description" content="基数树节点分裂、引用计数、LRU 驱逐与 radix_cache.py" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Zero-to-SGLang<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">mini-sglang ↗</a>
+      <a class="icon-btn" href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">原课程 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/zero-to-sglang-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">起步与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>课程总览与快速起步</span></a>
+<a class="nav-link" href="../p1-llm-inference/"><span class="nav-part">P1.1</span><span>LLM 与推理本质</span></a>
+<a class="nav-link" href="../p1-gpu-ds-bench/"><span class="nav-part">P1.2</span><span>GPU、数据结构与压测</span></a>
+<div class="sidebar-group-title">手写 mini-sglang</div>
+<a class="nav-link" href="../p2-architecture/"><span class="nav-part">P2.1</span><span>mini-sglang 架构与请求流</span></a>
+<a class="nav-link" href="../p2-forward-kv/"><span class="nav-part">P2.2</span><span>前向生成与 KV Cache</span></a>
+<a class="nav-link" href="../p2-http-batching/"><span class="nav-part">P2.3</span><span>并发服务与连续批处理</span></a>
+<a class="nav-link" href="../p2-paged-kv/"><span class="nav-part">P2.4</span><span>Paged KV 与显存管理</span></a>
+<a class="nav-link active" href="../p2-radix-attention/"><span class="nav-part">P2.5</span><span>RadixAttention 前缀缓存</span></a>
+<a class="nav-link" href="../p2-tp-speculative/"><span class="nav-part">P2.6</span><span>张量并行与投机解码</span></a>
+<div class="sidebar-group-title">生产级 SGLang</div>
+<a class="nav-link" href="../p3-attn-quant/"><span class="nav-part">P3.1</span><span>注意力后端与低精度量化</span></a>
+<a class="nav-link" href="../p3-hicache-scale/"><span class="nav-part">P3.2</span><span>分层缓存与横向扩展</span></a>
+<a class="nav-link" href="../p3-pd-disagg/"><span class="nav-part">P3.3</span><span>Prefill/Decode 分离</span></a>
+<div class="sidebar-group-title">部署与工程实践</div>
+<a class="nav-link" href="../p4-deploy-profile/"><span class="nav-part">P4</span><span>部署、Profiling 与 PR</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 2.5 · Zero-to-SGLang 交互精学版</div>
+        <h1 class="chapter-title">RadixAttention 与前缀缓存（含源码）</h1>
+        <p class="chapter-subtitle">基数树节点分裂、引用计数、LRU 驱逐与 radix_cache.py</p>
+        <div class="chapter-meta">
+          <span>参考：<a href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">datawhalechina/zero-to-sglang</a> &amp; <a href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">sgl-project/mini-sglang</a></span>
+        </div>
+      </header>
+      <article class="prose"><div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-kicker">01 · 跨请求复用原理</div>
+    <div class="guide-card-title">因果注意力与前缀所有权</div>
+    <p>将 KV Cache 的生命周期从单个请求解耦，归属到可共享的逻辑前缀；剖析为何因果掩码与 RoPE 决定了只能复用完全一致的前缀。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-kicker">02 · 核心数据结构</div>
+    <div class="guide-card-title">路径压缩 Radix Tree 与原地分裂</div>
+    <p>以连续 token 段作为边标签压缩路径，结合 C++ <code>fast_compare_key</code> 实现高效最长前缀匹配与零显存拷贝的 <code>split_at</code>。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-kicker">03 · 缓存全生命周期</div>
+    <div class="guide-card-title">Lock 引用计数与 LRU 叶子驱逐</div>
+    <p>打通 <code>match → lock → allocate → insert → unlock → evict/free</code> 完整源码链路，防止并发竞争态泄漏与活跃页误删。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-kicker">04 · 生产级架构选型</div>
+    <div class="guide-card-title">Radix Tree vs vLLM Block Hashing</div>
+    <p>从匹配粒度、拓扑感知调度、元数据开销与分层缓存扩展性等维度，系统对比 SGLang RadixAttention 与 vLLM APC 的工程权衡。</p>
+  </div>
+</div>
+<p>上一章通过 Paged KV Cache 解决了单个请求内部的显存连续分配与碎片问题。然而在真实的在线推理服务中，显存与算力浪费的另一大来源发生在<strong>跨请求维度</strong>：如果不同请求共享大量相同的上下文前缀，能否直接复用已经算好的 KV Cache，跳过冗余 Prefill？</p>
+<p><strong>RadixAttention</strong> 给出了系统级答案：它不修改 Attention 的数学计算公式，而是通过一棵<strong>路径压缩基数树（Radix Tree）</strong>将逻辑 token 序列映射到 GPU 上的 KV Cache 物理槽位，并与引用计数保护、LRU 叶子淘汰以及前缀感知调度器协同，实现自动化的跨请求 KV 复用。</p>
+<hr>
+<h2 id="01-为什么需要前缀缓存业务动机与因果注意力约束"><span class="step-badge">01</span> 为什么需要前缀缓存：业务动机与因果注意力约束</h2>
+<h3 id="11-传统请求绑定式-kv-cache-的瓶颈">1.1 传统请求绑定式 KV Cache 的瓶颈</h3>
+<p>在基础的推理引擎实现中，KV Cache 的生命周期与单个请求严格绑定：请求进入时分配物理页，请求结束时立即全部释放。这种设计在单请求自回归 Decode 阶段消除了历史 token 的重复投影，却在<strong>跨请求场景</strong>下引发严重的冗余计算。</p>
+<p>在生产级 LLM 服务中，前缀高度重合属于常态而非特例：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>典型业务场景</th>
+<th>共享前缀特征</th>
+<th>复用带来的直接收益</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>System Prompt 与 Agent 工具定义</strong></td>
+<td>成百上千并发请求以相同的系统指令、安全护栏、JSON Function Schema（常达 2K–16K tokens）开头</td>
+<td>所有并发请求仅需计算一次系统前缀，大幅削减 TTFT 与 Prefill 算力消耗</td>
+</tr>
+<tr>
+<td><strong>多轮对话（Multi-turn Chat）</strong></td>
+<td>第 $t$ 轮请求的输入完整包含第 $1 \dots t-1$ 轮的对话历史，仅尾部新增本轮用户问题</td>
+<td>历史轮次 KV 直接命中，每轮仅需对新增 prompt 增量 Prefill</td>
+</tr>
+<tr>
+<td><strong>Few-shot / In-Context Learning</strong></td>
+<td>批量分类、抽取、代码评测任务共用相同的示例集前缀，仅末尾待测样本不同</td>
+<td>示例集只需 Prefill 一次，批量请求共享同一份显存副本</td>
+</tr>
+<tr>
+<td><strong>Tree-of-Thought / 并行采样与推理分支</strong></td>
+<td>同一问题展开多条推理路径（如 Best-of-N、Beam Search、MCTS、多 Agent 协作）</td>
+<td>公共思考前缀在树上自动共享，分叉后的独立分支各自增量扩展</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Prefix Cache（前缀缓存）</strong>的核心思想是<strong>转移 KV Cache 的所有权</strong>：KV 物理块不再从属于某个短暂的请求对象，而是归属到逻辑 token 前缀本身。请求结束后，其 KV 数据继续驻留在共享显存池中，直至显存紧张时由淘汰策略按需回收。</p>
+<h3 id="12-为什么只能复用前缀而不能复用任意片段">1.2 为什么只能复用前缀，而不能复用任意片段？</h3>
+<p>一个自然的工程追问是：如果两个请求共享相同的中间段落或后缀，为什么不能直接复用那一段的 KV Cache？答案根植于 Decoder-only Transformer 的<strong>因果单向自注意力（Causal Self-Attention）</strong>与位置编码机制。</p>
+<div class="formula-card"><p class="box-label">因果依赖与位置耦合推导</p>
+<p>对于第 $l$ 层、序列位置 $i$ 的隐藏状态 $h_i^{(l)}$，因果掩码严格限制它只能聚合位置 $0 \dots i$ 的历史信息：</p>
+<p>\[
+h_i^{(l)} = \mathrm{Attention}\!\left(q_i^{(l)},\, K_{0:i}^{(l)},\, V_{0:i}^{(l)}\right) = \sum_{j=0}^{i} \mathrm{softmax}_j\!\left(\frac{\left\langle \mathrm{RoPE}\!\left(q_i^{(l)}, i\right),\, \mathrm{RoPE}\!\left(k_j^{(l)}, j\right) \right\rangle}{\sqrt{d_k}}\right) v_j^{(l)}
+\]</p>
+<p>经过 FFN 与残差连接后，下一层的 Key/Value 由当前层隐藏状态线性投影得到：</p>
+<p>\[
+k_i^{(l+1)} = W_K^{(l+1)} h_i^{(l)}, \qquad v_i^{(l+1)} = W_V^{(l+1)} h_i^{(l)}
+\]</p>
+<p>由此可得出两条不可绕过的数学约束：</p>
+<ol>
+<li><strong>隐式左侧上下文耦合</strong>：从第 $1$ 层注意力起，$h_i^{(1)}$ 已经融合了 $[0, i]$ 全部左侧 token 的语义；经逐层传播后，位置 $i$ 在任意深层的 $k_i^{(l)}, v_i^{(l)}$ 都是整个前缀序列 $x_{0:i}$ 的确定性函数。只要前序任意位置 $j < i$ 出现 $x_j \neq x'_j$，后续所有位置 $i \ge j$ 的隐藏状态与 KV 都会产生数值偏移。</li>
+<li><strong>显式绝对位置绑定</strong>：引入 RoPE 等旋转位置编码后，$k_i^{(l)}$ 还显式乘上了与绝对索引 $i$ 绑定的旋转矩阵 $R_{\Theta, i}$。即使某段子串内容完全相同，若起始位置偏移，其 KV 依然无法直接复用。</li>
+</ol>
+</div>
+<p>以两个具体请求为例：</p>
+<ul>
+<li>请求 A：<code>[&quot;天气&quot;, &quot;很&quot;, &quot;好&quot;]</code></li>
+<li>请求 B：<code>[&quot;心情&quot;, &quot;很&quot;, &quot;好&quot;]</code></li>
+</ul>
+<p>尽管两者具有完全相同的后缀 <code>[&quot;很&quot;, &quot;好&quot;]</code> 且下标位置一致，但“很”在请求 A 中的左侧上下文是“天气”，在请求 B 中是“心情”。经过第一层 Attention 融合后，两者在位置 1 和位置 2 的隐状态已截然不同，后续所有 Transformer 层的 KV Cache 均不可跨请求直接复用。</p>
+<p>此外，在推理的两个阶段中，因果掩码与前缀匹配的分工也截然不同：</p>
+<ul>
+<li><strong>Prefill 阶段</strong>：对整段输入 prompt 并行计算，必须施加下三角因果掩码；<strong>跨请求前缀匹配仅发生在进入 Prefill 前</strong>，用于直接跳过已命中前缀的计算。</li>
+<li><strong>Decode 阶段</strong>：每次只前向计算 1 个新生成的 token，因果性由“先读历史 KV、再写当前 KV”的时序天然保证；Decode 阶段不再查树匹配，只持续复用既有前缀并向自身页表追加新槽位。</li>
+</ul>
+<div class="intuition-box"><p class="box-label">核心架构澄清：RadixAttention 并没有改动 Attention 算子</p>
+<p>“RadixAttention” 这一命名容易让人误以为它发明了新的注意力数学公式。实际上，<strong>底层矩阵乘与 Attention Kernel 计算流程完全不变</strong>。RadixAttention 的真实定位是<strong>位于调度器与 KV 显存池之间的缓存组织与调度层</strong>，由三大组件协作构成：</p>
+<ol>
+<li><strong>KV Cache Pool</strong>（GPU 显存）：以分页布局保存真实的各层 K/V 浮点张量。</li>
+<li><strong>Radix Tree</strong>（CPU 索引元数据）：维护逻辑 <code>token_ids</code> 序列到物理槽位 <code>indices</code> 的前缀树映射，支持匹配、插入、分裂与淘汰。</li>
+<li><strong>Cache-Aware Scheduler</strong>（调度策略）：结合前缀匹配结果编排请求执行顺序，最大化共享前缀的驻留命中率。</li>
+</ol>
+</div>
+<hr>
+<h2 id="02-核心数据结构路径压缩-radix-tree-与节点分裂"><span class="step-badge">02</span> 核心数据结构：路径压缩 Radix Tree 与节点分裂</h2>
+<h3 id="21-为什么选择路径压缩-radix-tree-而非普通-trie">2.1 为什么选择路径压缩 Radix Tree 而非普通 Trie？</h3>
+<p>Prefix Cache 要求索引结构同时满足四项工程指标：</p>
+<ol>
+<li><strong>快速最长前缀匹配</strong>：给定新请求的 <code>input_ids</code>，迅速定位共享的最长公共前缀及其物理槽位。</li>
+<li><strong>高效动态插入与原地分裂</strong>：当新序列仅匹配某条压缩边的局部前缀时，能原地拆分节点，最小化树结构变更。</li>
+<li><strong>前缀共享、后缀独立</strong>：公共前缀指向同一份物理 KV，分叉后的不同后缀独立分配槽位、互不干扰。</li>
+<li><strong>低元数据开销</strong>：LLM Prompt 动辄数千至数万 token，必须避免为无分叉的长路径创建海量对象。</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>数据结构</th>
+<th>单条边语义</th>
+<th>长无分叉路径表示</th>
+<th>在 LLM 前缀缓存中的工程代价</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>普通树 / 自定义树</td>
+<td>无前缀组织约束</td>
+<td>依赖手工规则</td>
+<td>无法保证高效最长前缀检索</td>
+</tr>
+<tr>
+<td>逐 token Trie</td>
+<td>单个 token ID</td>
+<td>每 1 个 token 创建 1 个节点</td>
+<td>10K 长 prompt 产生 10K Python 对象与海量字典跳转，内存与 CPU 遍历开销极高</td>
+</tr>
+<tr>
+<td><strong>Radix Tree（压缩前缀树）</strong></td>
+<td><strong>一段连续 token 序列</strong></td>
+<td><strong>整段压缩为单节点 / 单条边</strong></td>
+<td>节点数与请求分叉次数成正比而非 token 总数；仅在分歧处触发原地 <code>split_at</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="22-radixtreenode-数据结构与-mini-sglang-真实定义">2.2 <code>RadixTreeNode</code> 数据结构与 <code>mini-sglang</code> 真实定义</h3>
+<p>在 <code>mini-sglang</code>（<code>python/minisgl/kvcache/radix_cache.py</code>）中，每个 <code>RadixTreeNode</code> 存储一段连续的逻辑 token ID 序列 <code>_key</code> 及与其一一对应的物理缓存槽位索引 <code>_value</code>，同时维护树拓扑、引用计数与 LRU 时间戳。</p>
+<figure class="book-figure"><img src="../assets/images/part2/8-1-RadixTreeNode%E7%BB%93%E6%9E%84%E7%A4%BA%E6%84%8F%E5%9B%BE.png" alt="图 1. RadixTreeNode 核心数据结构与父子映射示意图" loading="lazy" /><figcaption>图 1. RadixTreeNode 核心数据结构与父子映射示意图</figcaption></figure>
+<p>对照 <code>radix_cache.py</code> 的核心字段定义：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/kvcache/radix_cache.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">RadixTreeNode</span>:
+    counter: <span class="hljs-built_in">int</span> = <span class="hljs-number">0</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, key_fn: KEY_FN, tic: <span class="hljs-built_in">int</span> | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-variable language_">self</span>.key_fn = key_fn                      <span class="hljs-comment"># 从 key tensor 提取子节点字典索引键</span>
+        <span class="hljs-variable language_">self</span>.children: <span class="hljs-type">Dict</span>[<span class="hljs-type">Any</span>, RadixTreeNode] = {}
+        <span class="hljs-variable language_">self</span>._parent: RadixTreeNode | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+        <span class="hljs-variable language_">self</span>.ref_count: <span class="hljs-built_in">int</span> = <span class="hljs-number">0</span>                   <span class="hljs-comment"># 活跃请求引用计数（&gt;0 时禁止淘汰）</span>
+        <span class="hljs-variable language_">self</span>.uuid = RadixTreeNode.counter         <span class="hljs-comment"># 全局单调递增节点标识</span>
+        RadixTreeNode.counter += <span class="hljs-number">1</span>
+        <span class="hljs-variable language_">self</span>.timestamp = tic <span class="hljs-keyword">or</span> time.monotonic_ns()  <span class="hljs-comment"># 纳秒级单调访问时间戳（用于 LRU 最小堆）</span>
+
+        <span class="hljs-comment"># 延迟赋值：由 set_key_value 在节点挂载或 split_at 时填充</span>
+        <span class="hljs-variable language_">self</span>._key: torch.Tensor                   <span class="hljs-comment"># 1D CPU int Tensor：本段逻辑 token IDs</span>
+        <span class="hljs-variable language_">self</span>._value: torch.Tensor                 <span class="hljs-comment"># 1D GPU int32 Tensor：对应物理槽位 indices</span>
+        <span class="hljs-variable language_">self</span>._length: <span class="hljs-built_in">int</span>                         <span class="hljs-comment"># 等于 len(_key) == len(_value)</span>
+</code></pre>
+<p>设计上的四个关键细节：</p>
+<ul>
+<li><strong>严格一一对应</strong>：<code>set_key_value</code> 强制断言 <code>len(key) == len(value)</code>，确保本段内每个逻辑 token ID 精确对应 KV Cache Pool 中的一个物理槽位索引。</li>
+<li><strong>路径拼接语义</strong>：树中任一节点所代表的完整前缀序列，是从根节点到该节点沿途所有 <code>_key</code> 的顺次拼接；对应的完整物理槽位序列，则是同一路径上所有 <code>_value</code> 的拼接。</li>
+<li><strong>空根哨兵与永久保护</strong>：<code>root_node</code> 不存储实际 <code>_key</code>/<code>_value</code>，初始化时固定设置 <code>self.root_node.ref_count = 1</code>，使其在任何驱逐循环中都天然免疫淘汰。</li>
+<li><strong>页粒度路由键 <code>key_fn</code></strong>：当 <code>page_size == 1</code> 时，<code>children</code> 字典直接以首 token 标量 <code>x[0].item()</code> 为键；当 <code>page_size &gt; 1</code> 时，以首个完整页的 token 元组 <code>tuple(x[:page_size].tolist())</code> 为键，从路由入口即保证整页匹配。</li>
+</ul>
+<p><code>RadixTreeNode</code> 的核心管理方法一览：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>方法 / 属性</th>
+<th>工程职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>set_key_value(key, value)</code></td>
+<td>校验等长并绑定节点的逻辑 token 段 <code>_key</code>、物理槽位 <code>_value</code> 及 <code>_length</code></td>
+</tr>
+<tr>
+<td><code>set_parent(parent)</code></td>
+<td>挂载父节点指针，并以 <code>self.key_fn(self._key)</code> 将自身注册到 <code>parent.children</code></td>
+</tr>
+<tr>
+<td><code>is_root()</code> / <code>is_leaf()</code></td>
+<td>分别判断 <code>_parent is None</code> 与 <code>len(children) == 0</code>，是回溯与叶子淘汰的边界条件</td>
+</tr>
+<tr>
+<td><code>get_match_len(input_ids)</code></td>
+<td>调用 C++ <code>fast_compare_key(self._key, input_ids)</code> 扫描最长公共前缀长度</td>
+</tr>
+<tr>
+<td><code>split_at(pos)</code></td>
+<td>在分歧位置 <code>0 &lt; pos &lt; self.length</code> 原地拆出前缀父节点，<strong>继承 <code>ref_count</code> 且零 KV 拷贝</strong></td>
+</tr>
+<tr>
+<td><code>__lt__(other)</code></td>
+<td>按 <code>self.timestamp &lt; other.timestamp</code> 比较，直接支持 <code>heapq</code> 构建 LRU 最小堆</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="23-c-加速的最长公共前缀比对kernelradixpy">2.3 C++ 加速的最长公共前缀比对（<code>kernel/radix.py</code>）</h3>
+<p>在 Python 调度循环中，如果逐 token 遍历比较两个长度上万的 <code>torch.Tensor</code>，解释器循环开销会显著拉长调度延迟。为此，<code>mini-sglang</code> 将前缀比对下沉至 C++ AOT 扩展模块（<code>python/minisgl/kernel/radix.py</code> 与 <code>kernel/csrc/src/radix.cpp</code>）：</p>
+<ul>
+<li><strong>Python 封装层</strong>（<code>kernel/radix.py</code>）：通过 <code>@functools.cache</code> 懒加载 <code>load_aot(&quot;radix&quot;, cpp_files=[&quot;radix.cpp&quot;])</code>，暴露 <code>fast_compare_key(x, y) -&gt; int</code>。</li>
+<li><strong>C++ 实现层</strong>（<code>radix.cpp</code>）：通过 <code>TVM_FFI_DLL_EXPORT_TYPED_FUNC</code> 导出原生函数；校验输入为 1D 连续 CPU <code>int32</code>/<code>int64</code> 张量后，直接取出裸指针调用标准库 <code>std::mismatch(a_ptr, a_ptr + common_len, b_ptr)</code> 返回首个不相等元素的偏移量。</li>
+</ul>
+<p>这种设计使得数千 token 的边内前缀比对可在微秒级完成，同时将比较操作完全留在 CPU 侧，避免触发 GPU 同步。</p>
+<h3 id="24-完整推导插入最长前缀匹配与原地分裂a-b-c">2.4 完整推导：插入、最长前缀匹配与原地分裂（A → B → C）</h3>
+<p>假设 <code>page_size = 1</code>（每个 token 对应 1 个物理槽位），观察三条请求依次到达时 Radix Tree 的拓扑演化：</p>
+<ul>
+<li><strong>请求 A</strong>：“你好，世界！” $\to$ <code>[101, 11, 12, 21, 22]</code></li>
+<li><strong>请求 B</strong>：“你好，川西~” $\to$ <code>[101, 11, 12, 31, 32]</code></li>
+<li><strong>请求 C</strong>：“你怎么样？” $\to$ <code>[101, 11, 99]</code></li>
+</ul>
+<p><strong>阶段 1：请求 A 初始构建</strong>
+树初始为空，请求 A 的 Prefill 计算完成后，KV 写入物理槽位 <code>[p0, p1, p2, p3, p4]</code>，整段压缩为根节点下的单个节点：</p>
+<figure class="book-figure"><img src="../assets/images/part2/8-2-Radix%20Tree%20%E5%88%9D%E5%A7%8B%E6%9E%84%E5%BB%BA.png" alt="图 2. 请求 A 到达后的 Radix Tree 初始单节点构建" loading="lazy" /><figcaption>图 2. 请求 A 到达后的 Radix Tree 初始单节点构建</figcaption></figure>
+<p><strong>阶段 2：请求 B 触发首次分裂（<code>split_at(3)</code>）</strong>
+请求 B 进入首节点，经 <code>fast_compare_key</code> 比对得到 <code>match_len = 3</code>（命中 <code>[101, 11, 12]</code>）。由于 $0 < 3 < 5$（停在节点中部），系统原地调用 <code>split_at(3)</code>：</p>
+<ol>
+<li>新建公共前缀节点 <code>new_node</code>，接管 <code>_key[:3] = [101, 11, 12]</code> 与 <code>_value[:3] = [p0, p1, p2]</code>，挂回原父节点（Root）并<strong>继承原节点的 <code>ref_count</code></strong>。</li>
+<li>原节点原地收缩为后缀 <code>[21, 22] → [p3, p4]</code>，改挂到 <code>new_node</code> 下。</li>
+<li>请求 B 只需为未命中后缀 <code>[31, 32]</code> 分配新槽位 <code>[p5, p6]</code>，Prefill 完成后作为 <code>new_node</code> 的另一子节点挂入。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/part2/8-3-Radix%20Tree%E8%8A%82%E7%82%B9%E5%88%86%E8%A3%82.png" alt="图 3. 请求 B 触发分歧位置处的 Radix Tree 节点原地分裂" loading="lazy" /><figcaption>图 3. 请求 B 触发分歧位置处的 Radix Tree 节点原地分裂</figcaption></figure>
+<p><strong>阶段 3：请求 C 触发多级分支（<code>split_at(2)</code>）</strong>
+请求 C <code>[101, 11, 99]</code> 进入首节点 <code>[101, 11, 12]</code> 后仅匹配前 2 个 token（<code>[101, 11]</code>），再次触发 <code>split_at(2)</code>。原 <code>[101, 11, 12]</code> 被拆分为父节点 <code>[101, 11]</code> 与子节点 <code>[12]</code>，而 <code>[12]</code> 下方仍完整保留原有的两个分支 <code>[21, 22]</code> 与 <code>[31, 32]</code>；请求 C 的未命中后缀 <code>[99]</code> 分配新槽位 <code>[p7]</code> 并挂到 <code>[101, 11]</code> 之下：</p>
+<figure class="book-figure"><img src="../assets/images/part2/8-4-Radix%20Tree%E5%A4%9A%E7%BA%A7%E5%88%86%E6%94%AF.png" alt="图 4. 请求 C 触发二级分裂后的多级分支结构" loading="lazy" /><figcaption>图 4. 请求 C 触发二级分裂后的多级分支结构</figcaption></figure>
+<p class="takeaway"><strong>工程法则：</strong>节点分裂是纯 CPU 元数据指针重组操作。整个 <code>split_at(pos)</code> 过程只对 <code>_key</code> 和 <code>_value</code> 做张量切片视图与父子引用改写，GPU 上 <code>[p0, p1, p2]</code> 对应的真实 KV Tensor <strong>零拷贝、零搬移</strong>。</p>
+<p>通过下方交互演示，可以直观切换观察共享前缀命中、原地节点分裂（Split）以及显存满时的引用计数保护与 LRU 叶子驱逐过程：</p>
+<div class="interactive-widget" data-widget="sgl-radix-tree"></div>
+<hr>
+<h2 id="03-核心算法与源码机制匹配插入加锁与-lru-驱逐"><span class="step-badge">03</span> 核心算法与源码机制：匹配、插入、加锁与 LRU 驱逐</h2>
+<h3 id="31-边界划分索引层radix-tree与物理池mhakvcache">3.1 边界划分：索引层（Radix Tree）与物理池（MHAKVCache）</h3>
+<p>阅读源码时最关键的一条主线，是严格区分<strong>逻辑映射索引</strong>与<strong>物理 KV 显存池</strong>：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>核心组件</th>
+<th>源码位置</th>
+<th>所在设备</th>
+<th>存储内容与职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>RadixPrefixCache</strong></td>
+<td><code>kvcache/radix_cache.py</code></td>
+<td>元数据在 CPU，<code>_value</code> 索引在 GPU</td>
+<td>仅维护 <code>token_ids → physical_slot_indices</code> 的前缀映射、引用计数与 LRU 时间戳，<strong>不存任何浮点 KV 数据</strong></td>
+</tr>
+<tr>
+<td><strong>MHAKVCache</strong></td>
+<td><code>kvcache/mha_pool.py</code></td>
+<td>GPU HBM</td>
+<td>预分配形状为 <code>(2, num_layers, num_pages, page_size, local_kv_heads, head_dim)</code> 的连续显存池，由 <code>store.cu</code> 按 <code>out_loc</code> 写入真实 K/V</td>
+</tr>
+</tbody>
+</table></div>
+<p>当缓存命中时，调度器从 <code>RadixCacheHandle</code> 读取已有的物理槽位 <code>indices</code> 填入请求页表，Attention Kernel 直接按这些地址读取 <code>MHAKVCache</code> 中的历史 KV；只有未命中后缀才会分配新槽位并执行 <code>store_kv</code>。</p>
+<h3 id="32-四大核心原语剖析radixprefixcache">3.2 四大核心原语剖析（<code>RadixPrefixCache</code>）</h3>
+<h4>① <code>match_prefix</code> 与 <code>_tree_walk</code>：页对齐下行与时间戳刷新</h4>
+<p><code>match_prefix(input_ids)</code> 直接委托给 <code>_tree_walk(input_ids)</code> 完成自顶向下遍历：</p>
+<ol>
+<li>从 <code>root_node</code> 出发，用 <code>self.key_fn(input_ids[prefix_len:])</code> 在 <code>node.children</code> 中 $O(1)$ 查找匹配子节点；若无匹配则终止返回 <code>(node, prefix_len)</code>。</li>
+<li>进入子节点后，调用 <code>node.get_match_len(input_ids[prefix_len:])</code>（底层 C++ <code>fast_compare_key</code>），并执行 <code>match_len = align_down(match_len, self.page_size)</code> <strong>向下对齐到整页边界</strong>——避免跨请求共享半页造成物理页回收冲突。</li>
+<li>若 <code>match_len != node.length</code>（停在节点中部），立即调用 <code>node = node.split_at(match_len)</code> 拆分节点、更新 <code>node.timestamp = tic</code> 并返回。</li>
+<li>若整节点完全命中，更新 <code>node.timestamp = tic</code> 并继续向下循环。</li>
+</ol>
+<p>匹配结束后返回 <code>MatchResult(RadixCacheHandle(prefix_len, node))</code>。当需要将命中槽位写入请求页表时，调用 <code>handle.get_matched_indices()</code>：从 <code>handle.node</code> 沿 <code>parent</code> 指针一路回溯到 <code>root_node</code> 收集各段 <code>node.value</code>，反转列表后执行一次 <code>torch.cat</code> 还原出按序列正序排列的物理索引。</p>
+<h4>② <code>insert_prefix</code>：增量入树与竞争态探测</h4>
+<p>Prefill 或整个请求完成后，调度器调用 <code>insert_prefix(input_ids, indices)</code> 将新算出的 KV 登记到共享树中：</p>
+<ol>
+<li>先按 <code>insert_len = align_down(len(input_ids), self.page_size)</code> 截断不足一页的尾部，确保树中所有节点长度恒为 <code>page_size</code> 的整数倍。</li>
+<li>调用 <code>_tree_walk(input_ids[:insert_len])</code> 找到当前树中已覆盖的最长前缀 <code>(node, prefix_len)</code>。</li>
+<li>若 <code>prefix_len &lt; insert_len</code>，仅针对未入树后缀创建新叶节点，写入 <code>input_ids[prefix_len:]</code> 与 <code>indices[prefix_len:].clone()</code>（<code>.clone()</code> 解除对请求临时页表切片的内存别名依赖），挂到 <code>node</code> 下并累加 <code>self.evictable_size += new_node.length</code>。</li>
+<li>返回 <code>InsertResult(prefix_len, RadixCacheHandle(insert_len, node))</code>。注意返回值中的 <code>prefix_len</code> 至关重要——如果它大于请求入批时的 <code>old_handle.cached_len</code>，说明在并发执行期间<strong>已有其他请求抢先将 <code>[old_handle.cached_len, prefix_len)</code> 写入了树中</strong>，调用方必须立刻释放本请求为该段多分配的物理页，避免显存泄漏。</li>
+</ol>
+<h4>③ <code>lock_handle</code>：沿路径向上更新引用计数与双容量计数器</h4>
+<p><code>match_prefix</code> 只是只读查询，“匹配到”并不意味着“安全持有”。请求正式入批前，必须调用 <code>lock_handle(handle, unlock=False)</code> 将命中路径锁定：</p>
+<ul>
+<li><strong>加锁（<code>unlock=False</code>）</strong>：从 <code>handle.node</code> 沿 <code>parent</code> 向上直至 <code>root_node</code>（不含根），对每个节点检查：若当前 <code>node.ref_count == 0</code>，说明该节点正从“可淘汰”转为“受保护”，于是执行 <code>evictable_size -= node.length</code>、<code>protected_size += node.length</code>；随后 <code>node.ref_count += 1</code>。</li>
+<li><strong>解锁（<code>unlock=True</code>）</strong>：沿同一路径向上递减 <code>node.ref_count -= 1</code>；仅当 <code>ref_count</code> 恰好降回 <code>0</code>（已无任何活跃请求引用）时，将其长度迁回 <code>evictable_size</code> 并从 <code>protected_size</code> 扣除。</li>
+</ul>
+<p>注意：<strong>解锁后 <code>ref_count</code> 归零的节点仍保留在树中，物理槽位不会立即清空</strong>。正是这种“延迟回收”策略，使后续请求得以持续命中历史热前缀。</p>
+<h4>④ <code>evict</code>：基于最小堆的 LRU 叶子逐层淘汰</h4>
+<div class="intuition-box"><p class="box-label">核心不变式：为什么驱逐只能从 <code>ref_count == 0</code> 的叶子节点开始？</p>
+<ol>
+<li><strong>前缀完整性约束</strong>：树中任一内部节点都是其整个子树所有路径的公共前缀。如果直接淘汰内部节点，所有子孙节点对应的 KV 将瞬间失去前序上下文，变成不可用的“悬空后缀”。</li>
+<li><strong>活跃安全性约束</strong>：若某节点 <code>ref_count &gt; 0</code>，说明至少有一条正在运行（Prefill 或 Decode）的请求正在读取其物理槽位；并且因为加锁是沿路径向根逐级进行的，任意受保护节点的祖先必然也满足 <code>ref_count &gt; 0</code>。</li>
+</ol>
+<p>因此，安全淘汰的唯一合法候选集合就是满足 <strong><code>node.is_leaf() and node.ref_count == 0</code></strong> 的叶节点。</p>
+</div>
+<p><code>RadixPrefixCache.evict(size)</code> 的具体执行步骤如下：</p>
+<ol>
+<li>若 <code>size == 0</code> 直接返回空张量；否则校验 <code>size &lt;= self.evictable_size</code>。</li>
+<li>调用 <code>_collect_leave_nodes_for_evict()</code> 深度优先遍历整棵树，收集所有 <code>is_leaf() and ref_count == 0</code> 的叶节点。</li>
+<li>执行 <code>heapq.heapify(leave_nodes)</code>，借助 <code>RadixTreeNode.__lt__</code> 按 <code>timestamp</code> 构建最小堆（堆顶即为最久未访问的 LRU 叶子）。</li>
+<li>循环弹出堆顶 <code>node = heapq.heappop(leave_nodes)</code>，累加 <code>evicted_size += node.length</code>、收集 <code>node.value</code>、扣减 <code>evictable_size</code>，并从父节点字典删除 <code>del parent.children[self.key_fn(node._key)]</code>。</li>
+<li><strong>级联向上晋升</strong>：若摘除该子节点后，其父节点变成新的叶子且无引用（<code>parent.is_leaf() and parent.ref_count == 0</code>），则立即 <code>heapq.heappush(leave_nodes, parent)</code> 使其有资格在同一轮继续被淘汰（由于 <code>root_node.ref_count == 1</code>，级联永远安全止步于根之前）。</li>
+<li>当 <code>evicted_size &gt;= size</code> 时退出循环，返回 <code>torch.cat(evicted_indices)</code>。</li>
+</ol>
+<blockquote>
+<p><strong>mini-sglang 与完整 SGLang 的分工差异</strong>：在 <code>mini-sglang</code> 中，<code>RadixPrefixCache.evict</code> 只负责按 LRU 策略摘除树节点并返回被淘汰的物理索引张量，实际将页放回 <code>free_slots</code> 由上层 <code>CacheManager._allocate</code> 完成；而在完整 SGLang 中，<code>evict</code> 直接与 <code>token_to_kv_pool_allocator</code> 联动释放物理页。</p>
+</blockquote>
+<details class="problem-details"><summary>点击展开：radix_cache.py 与 kernel/csrc/src/radix.cpp 完整核心源码剖析</summary><div class="details-body"><pre><code class="hljs language-python"><span class="hljs-comment"># upstream-minisgl/python/minisgl/kvcache/radix_cache.py（关键逻辑完整摘录）</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">RadixTreeNode</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">split_at</span>(<span class="hljs-params">self, pos: <span class="hljs-built_in">int</span></span>) -&gt; RadixTreeNode:
+        <span class="hljs-keyword">assert</span> <span class="hljs-number">0</span> &lt; pos &lt; <span class="hljs-variable language_">self</span>.length
+        parent = <span class="hljs-variable language_">self</span>.parent
+
+        new_node = RadixTreeNode(<span class="hljs-variable language_">self</span>.key_fn, <span class="hljs-variable language_">self</span>.timestamp)
+        new_node.set_key_value(<span class="hljs-variable language_">self</span>._key[:pos], <span class="hljs-variable language_">self</span>._value[:pos])
+        new_node.set_parent(parent)
+        new_node.ref_count = <span class="hljs-variable language_">self</span>.ref_count  <span class="hljs-comment"># 关键：公共前缀必须继承原保护状态</span>
+
+        <span class="hljs-variable language_">self</span>.set_key_value(<span class="hljs-variable language_">self</span>._key[pos:], <span class="hljs-variable language_">self</span>._value[pos:])
+        <span class="hljs-variable language_">self</span>.set_parent(new_node)
+        <span class="hljs-keyword">return</span> new_node
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__lt__</span>(<span class="hljs-params">self, other: RadixTreeNode</span>) -&gt; <span class="hljs-built_in">bool</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.timestamp &lt; other.timestamp
+
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">RadixPrefixCache</span>(<span class="hljs-title class_ inherited__">BasePrefixCache</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">lock_handle</span>(<span class="hljs-params">self, handle: BaseCacheHandle, unlock: <span class="hljs-built_in">bool</span> = <span class="hljs-literal">False</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">assert</span> <span class="hljs-built_in">isinstance</span>(handle, RadixCacheHandle)
+        node = handle.node
+        <span class="hljs-keyword">if</span> unlock:
+            <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> node.is_root():
+                node.ref_count -= <span class="hljs-number">1</span>
+                <span class="hljs-keyword">assert</span> node.ref_count &gt;= <span class="hljs-number">0</span>
+                <span class="hljs-keyword">if</span> node.ref_count == <span class="hljs-number">0</span>:
+                    <span class="hljs-variable language_">self</span>.evictable_size += node.length
+                    <span class="hljs-variable language_">self</span>.protected_size -= node.length
+                node = node.parent
+        <span class="hljs-keyword">else</span>:
+            <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> node.is_root():
+                <span class="hljs-keyword">if</span> node.ref_count == <span class="hljs-number">0</span>:
+                    <span class="hljs-variable language_">self</span>.evictable_size -= node.length
+                    <span class="hljs-variable language_">self</span>.protected_size += node.length
+                node.ref_count += <span class="hljs-number">1</span>
+                node = node.parent
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_tree_walk</span>(<span class="hljs-params">self, input_ids: torch.Tensor</span>) -&gt; <span class="hljs-type">Tuple</span>[RadixTreeNode, <span class="hljs-built_in">int</span>]:
+        prefix_len = <span class="hljs-number">0</span>
+        indice_len = <span class="hljs-built_in">len</span>(input_ids)
+        node = <span class="hljs-variable language_">self</span>.root_node
+        tic = time.monotonic_ns()
+
+        <span class="hljs-keyword">while</span> prefix_len &lt; indice_len:
+            child_node = node.children.get(<span class="hljs-variable language_">self</span>.key_fn(input_ids[prefix_len:]))
+            <span class="hljs-keyword">if</span> child_node <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+                <span class="hljs-keyword">return</span> node, prefix_len
+            node = child_node
+
+            match_len = node.get_match_len(input_ids[prefix_len:])
+            match_len = align_down(match_len, <span class="hljs-variable language_">self</span>.page_size)
+            prefix_len += match_len
+
+            <span class="hljs-keyword">if</span> match_len != node.length:  <span class="hljs-comment"># 停在节点中部 → 原地分裂</span>
+                node = node.split_at(match_len)
+                node.timestamp = tic
+                <span class="hljs-keyword">return</span> node, prefix_len
+
+            node.timestamp = tic  <span class="hljs-comment"># 整节点命中，刷新 LRU 时间戳</span>
+
+        <span class="hljs-keyword">return</span> node, prefix_len
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">insert_prefix</span>(<span class="hljs-params">self, input_ids: torch.Tensor, indices: torch.Tensor</span>) -&gt; InsertResult:
+        insert_len = align_down(<span class="hljs-built_in">len</span>(input_ids), <span class="hljs-variable language_">self</span>.page_size)
+        input_ids, indices = input_ids[:insert_len], indices[:insert_len]
+        node, prefix_len = <span class="hljs-variable language_">self</span>._tree_walk(input_ids)
+        <span class="hljs-keyword">if</span> prefix_len != insert_len:  <span class="hljs-comment"># prefix_len &lt; insert_len</span>
+            new_node = RadixTreeNode(<span class="hljs-variable language_">self</span>.key_fn)
+            new_node.set_key_value(input_ids[prefix_len:], indices[prefix_len:].clone())
+            new_node.set_parent(node)
+            <span class="hljs-variable language_">self</span>.evictable_size += new_node.length
+            node = new_node
+        <span class="hljs-keyword">return</span> InsertResult(prefix_len, RadixCacheHandle(insert_len, node))
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">evict</span>(<span class="hljs-params">self, size: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">if</span> size == <span class="hljs-number">0</span>:
+            <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.empty_tensor
+        <span class="hljs-keyword">assert</span> size &lt;= <span class="hljs-variable language_">self</span>.evictable_size
+        leave_nodes = <span class="hljs-variable language_">self</span>._collect_leave_nodes_for_evict()
+        heapq.heapify(leave_nodes)
+        evicted_indices: <span class="hljs-type">List</span>[torch.Tensor] = []
+        evicted_size = <span class="hljs-number">0</span>
+
+        <span class="hljs-keyword">while</span> evicted_size &lt; size:
+            node = heapq.heappop(leave_nodes)
+            <span class="hljs-keyword">assert</span> node.ref_count == <span class="hljs-number">0</span> <span class="hljs-keyword">and</span> node.is_leaf() <span class="hljs-keyword">and</span> <span class="hljs-keyword">not</span> node.is_root()
+            evicted_size += node.length
+            evicted_indices.append(node.value)
+            <span class="hljs-variable language_">self</span>.evictable_size -= node.length
+            parent = node.parent
+            <span class="hljs-keyword">del</span> parent.children[<span class="hljs-variable language_">self</span>.key_fn(node._key)]
+            <span class="hljs-keyword">if</span> parent.is_leaf() <span class="hljs-keyword">and</span> parent.ref_count == <span class="hljs-number">0</span>:  <span class="hljs-comment"># 级联回收空父节点</span>
+                heapq.heappush(leave_nodes, parent)
+
+        <span class="hljs-keyword">return</span> torch.cat(evicted_indices)
+</code></pre>
+<p>C++ 侧加速前缀比较的核心实现（<code>upstream-minisgl/python/minisgl/kernel/csrc/src/radix.cpp</code>）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-function"><span class="hljs-keyword">auto</span> <span class="hljs-title">fast_compare_key</span><span class="hljs-params">(<span class="hljs-type">const</span> tvm::ffi::TensorView a,
+                      <span class="hljs-type">const</span> tvm::ffi::TensorView b)</span> -&gt; <span class="hljs-type">size_t</span> </span>{
+  host::<span class="hljs-built_in">RuntimeCheck</span>(_is_1d_cpu_int_tensor(a) &amp;&amp; _is_1d_cpu_int_tensor(b),
+                     <span class="hljs-string">&quot;Both tensors must be 1D CPU int tensors.&quot;</span>);
+  host::<span class="hljs-built_in">RuntimeCheck</span>(a.<span class="hljs-built_in">dtype</span>() == b.<span class="hljs-built_in">dtype</span>());
+  <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> common_len = std::<span class="hljs-built_in">min</span>(a.<span class="hljs-built_in">size</span>(<span class="hljs-number">0</span>), b.<span class="hljs-built_in">size</span>(<span class="hljs-number">0</span>));
+  <span class="hljs-keyword">if</span> (a.<span class="hljs-built_in">dtype</span>().bits == <span class="hljs-number">64</span>) {
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> a_ptr = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">const</span> <span class="hljs-type">int64_t</span> *&gt;(a.<span class="hljs-built_in">data_ptr</span>());
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> b_ptr = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">const</span> <span class="hljs-type">int64_t</span> *&gt;(b.<span class="hljs-built_in">data_ptr</span>());
+    <span class="hljs-keyword">return</span> <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">size_t</span>&gt;(std::<span class="hljs-built_in">mismatch</span>(a_ptr, a_ptr + common_len, b_ptr).first - a_ptr);
+  } <span class="hljs-keyword">else</span> {
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> a_ptr = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">const</span> <span class="hljs-type">int32_t</span> *&gt;(a.<span class="hljs-built_in">data_ptr</span>());
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> b_ptr = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">const</span> <span class="hljs-type">int32_t</span> *&gt;(b.<span class="hljs-built_in">data_ptr</span>());
+    <span class="hljs-keyword">return</span> <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">size_t</span>&gt;(std::<span class="hljs-built_in">mismatch</span>(a_ptr, a_ptr + common_len, b_ptr).first - a_ptr);
+  }
+}
+</code></pre>
+</div></details>
+<hr>
+<h2 id="04-完整请求生命周期与-schedulerpage-table-的协同"><span class="step-badge">04</span> 完整请求生命周期：与 Scheduler、Page Table 的协同</h2>
+<p>单看 <code>RadixPrefixCache</code> 只是独立的数据结构；它在引擎中真正发挥威力，依赖与 <code>CacheManager</code>（<code>scheduler/cache.py</code>）、<code>PrefillManager</code>/<code>PrefillAdder</code>（<code>scheduler/prefill.py</code>）、<code>DecodeManager</code>（<code>scheduler/decode.py</code>）和主 <code>Scheduler</code>（<code>scheduler/scheduler.py</code>）的精密配合。</p>
+<h3 id="41-关键状态对象与工作示例">4.1 关键状态对象与工作示例</h3>
+<p>在追踪生命周期前，先对齐六个核心运行时对象：</p>
+<ul>
+<li><strong><code>page</code></strong>：显存池分配与回收的最小单位，包含 <code>page_size</code> 个连续 <code>token slot</code>。</li>
+<li><strong><code>token slot</code></strong>：单个 token 在 <code>MHAKVCache</code> 中的扁平化物理槽位索引。</li>
+<li><strong><code>page_table</code></strong>：二维 GPU 张量，第 <code>table_idx</code> 行记录该请求每个逻辑位置对应的物理 <code>token slot</code>。</li>
+<li><strong><code>free_slots</code></strong>：<code>CacheManager</code> 维护的空闲页起始索引列表（恒为 <code>page_size</code> 的整数倍）。</li>
+<li><strong><code>handle</code>（<code>RadixCacheHandle</code>）</strong>：持有匹配到的树节点指针与 <code>cached_len</code>，是连接匹配、页表填充与加锁解锁的凭证。</li>
+<li><strong><code>available_size</code></strong>：调度器可用于接纳新请求的逻辑可用槽位总数：</li>
+</ul>
+<p>\[
+\text{available\_size} = \text{prefix\_cache.evictable\_size} + |\text{free\_slots}| \times \text{page\_size}
+\]</p>
+<p>假设当前 Radix Tree 中已驻留共享前缀 $S = [900, 10, 11, 12]$，映射到物理槽位 <code>[p0, p1, p2, p3]</code>，且此时 <code>ref_count = 0</code>。系统同时收到两个新请求：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>请求</th>
+<th>完整 Prompt Token IDs</th>
+<th>匹配结果</th>
+<th>未命中待计算后缀</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>R1</strong></td>
+<td><code>[900, 10, 11, 12, 31, 32]</code></td>
+<td><code>cached_len = 4</code>, <code>indices = [p0, p1, p2, p3]</code></td>
+<td><code>[31, 32]</code>（需 2 个新槽位）</td>
+</tr>
+<tr>
+<td><strong>R2</strong></td>
+<td><code>[900, 10, 11, 12, 41, 42, 43]</code></td>
+<td><code>cached_len = 4</code>, <code>indices = [p0, p1, p2, p3]</code></td>
+<td><code>[41, 42, 43]</code>（需 3 个新槽位）</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/part2/8-5-Radix%20Cache%E7%AE%A1%E7%90%86%E7%9A%84%E7%94%9F%E5%91%BD%E5%91%A8%E6%9C%9F.png" alt="图 5. Radix Cache 从 Match、Lock、Allocate 到 Insert、Unlock 与 Evict/Free 的完整生命周期" loading="lazy" /><figcaption>图 5. Radix Cache 从 Match、Lock、Allocate 到 Insert、Unlock 与 Evict/Free 的完整生命周期</figcaption></figure>
+<h3 id="42-七步完整生命周期拆解">4.2 七步完整生命周期拆解</h3>
+<ol>
+<li>
+<p><strong>Step 1 · Match（只读匹配并刻意留尾）</strong>：
+<code>CacheManager.match_req(req)</code> 调用 <code>prefix_cache.match_prefix(req.input_ids[:input_len - 1])</code>。<strong>为什么故意少传最后一个 token？</strong> 因为即使整条 prompt 与历史缓存 100% 相同，模型在 Prefill 阶段仍必须至少前向计算 1 个 token，才能经 LM Head 产出<strong>第一个生成 token 的 logits</strong>。此时获得 <code>handle</code>，但尚未加锁，命中节点仍可能被驱逐。</p>
+</li>
+<li>
+<p><strong>Step 2 · Schedule（调度选批）</strong>：</p>
+<ul>
+<li>在 <code>mini-sglang</code> 中，<code>PrefillManager.schedule_next_batch</code> 采用简化 FCFS 顺序遍历 <code>pending_list</code>，结合 <code>token_budget</code>（支持 Chunked Prefill）与显存预算逐个尝试加入，遇空间不足直接 <code>break</code>。</li>
+<li>在完整 <strong>SGLang</strong> 中，<code>schedule_policy.py</code> 提供丰富的前缀感知策略（<code>lpm</code> 最长前缀优先、<code>dfs-weight</code> 树深度权重、<code>hrrn</code>、<code>shortest-prefill-first</code> 等）与非感知策略（<code>fcfs</code>、<code>lof</code>、<code>random</code>）。例如采用 <code>shortest-prefill-first</code> 时，共享前缀相同的 R1 和 R2 中，未命中后缀更短的 R1 会被优先选中入批。</li>
+</ul>
+</li>
+<li>
+<p><strong>Step 3 · Lock 与“二次容量检查”（核心防错机制）</strong>：
+在 <code>PrefillAdder._try_allocate_one</code> 中，估算新请求总需求 <code>estimated_len = (input_len - cached_len) + output_len</code> 后，会围绕 <code>lock(handle)</code> 执行<strong>前后两次完全相同的容量检查</strong>：</p>
+<ul>
+<li><strong>首次检查</strong>（加锁前）：验证 <code>estimated_len + reserved_size &lt;= available_size</code>，快速过滤明显放不下的请求。</li>
+<li><strong>加锁</strong>：调用 <code>cache_manager.lock(handle)</code>，将 <code>[p0, p1, p2, p3]</code> 沿路径向根 <code>ref_count += 1</code>，使其从 <code>evictable_size</code> 迁入 <code>protected_size</code>。</li>
+<li><strong>二次检查</strong>（加锁后）：<strong>为什么必须再查一次？</strong> 因为如果命中节点原先 <code>ref_count == 0</code>，本次加锁会使 <code>evictable_size</code> 立刻减少 <code>cached_len</code>，导致 <code>available_size</code> 瞬时缩水！若缩水后容量不再满足 <code>estimated_len + reserved_size</code>，必须立即 <code>unlock(handle)</code> 回滚并放弃接纳该请求，否则后续分配必然 OOM。通过检查后，才分配 <code>table_idx</code> 并将 <code>handle.get_matched_indices()</code> 拷贝进 <code>page_table[table_idx, :cached_len]</code>。</li>
+</ul>
+</li>
+<li>
+<p><strong>Step 4 · Allocate（仅补缺口，按需触发 Evict）</strong>：
+批次组装完毕、进入 Prefill forward 之前，<code>CacheManager.allocate_paged(reqs)</code> 仅针对未命中区间 <code>[div_ceil(req.cached_len, page_size), div_ceil(req.device_len, page_size))</code> 计算所需页数 <code>needed_pages</code>（绝不为已命中的 <code>[p0..p3]</code> 重复分配）。若 <code>len(free_slots) &lt; needed_pages</code>，<code>_allocate</code> 先调用 <code>prefix_cache.evict((needed_pages - free_pages) * page_size)</code> 淘汰最旧无引用叶子，将回收页按步长 <code>page_size</code> 拼回 <code>free_slots</code>，再完成分配并由 <code>_write_page_table</code> 写入 R1 的 <code>page_table</code>（变为 <code>[p0, p1, p2, p3, p6, p7]</code>）。</p>
+</li>
+<li>
+<p><strong>Step 5 · Forward &amp; Insert（<code>cache_req</code> 的三段区间精确处理）</strong>：
+Prefill 前向完成、新算出的 KV 通过 <code>store_kv</code> 落入 <code>[p6, p7]</code> 后，调度器调用 <code>cache_manager.cache_req(req, finished=...)</code> 将新后缀 <code>[31, 32] → [p6, p7]</code> 登记进树。<code>cache_req</code> 内部把请求已持有的 <code>[0, req.cached_len)</code> 划分为极其清晰的三段：</p>
+<ul>
+<li><strong><code>[old_handle.cached_len, cached_len)</code></strong>：本请求计算前未命中、但前向期间被并发请求抢先入树的<strong>重复区</strong>。调用 <code>self._free(...)</code> 立即回收，彻底杜绝并发竞争态下的物理页泄漏！</li>
+<li><strong><code>[cached_len, new_handle.cached_len)</code></strong>：本次由 <code>insert_prefix</code> 新挂入 Radix Tree 的整页共享前缀。</li>
+<li><strong><code>[new_handle.cached_len, req.cached_len)</code></strong>：不足一整页的<strong>尾部残余区</strong>（<code>page_size &gt; 1</code> 时出现）。若 <code>finished=True</code> 则立即 <code>_free</code>；若 <code>finished=False</code>（即将进入 Decode），则保留该页并更新 <code>req.cache_handle = new_handle</code> 后重新 <code>lock(new_handle)</code>。</li>
+</ul>
+</li>
+<li>
+<p><strong>Step 6 · Chunked Prefill 边界与 Decode 推进</strong>：
+超长请求受 <code>token_budget</code> 限制时会被封装为 <code>ChunkedReq</code>（其 <code>can_decode</code> 属性恒返回 <code>False</code>，避免半成品 Prefill 被误送去采样），本轮算完后放回 <code>pending_list</code> 队头优先续算。真正完成完整 Prefill 的普通 <code>Req</code> 进入 <code>DecodeManager</code> 后，每步生成新 token 仅通过 <code>req.complete_one()</code> 推进 <code>cached_len</code>/<code>device_len</code> 并追加至自身 <code>page_table</code>，<strong>不在 Decode 每一步频繁修改 Radix Tree</strong>，显著降低树锁与分裂开销。</p>
+</li>
+<li>
+<p><strong>Step 7 · 正常结束 / 用户取消与 <code>lazy_free_region</code></strong>：
+无论是自然生成到 <code>EOS</code> / <code>max_tokens</code>，还是收到 <code>AbortBackendMsg</code> 主动取消，两条退出路径统一收敛到 <code>_free_req_resources(req)</code> → <code>table_manager.free(req.table_idx)</code> + <code>cache_manager.cache_req(req, finished=True)</code>：</p>
+<ul>
+<li>整页对齐且有价值的历史 prompt + output 被归档入树，同时解锁 <code>old_handle</code>（节点 <code>ref_count</code> 降为 0，留在树中等待复用或未来驱逐）。</li>
+<li>尾部未对齐页与并发重复页在 <code>lazy_free_region()</code> 上下文管理器中先暂存至 <code>lazy_free_list</code>，退出上下文时一次性 <code>torch.cat</code> 拼回 <code>free_slots</code>，减少小张量反复拼接并保证 Overlap Scheduling 下状态一致性。</li>
+<li>调试期可通过 <code>CacheManager.check_integrity()</code> 严格校验全局守恒定律：<code>len(self.free_slots) + prefix_cache.size_info.total_size // page_size == self.num_pages</code>。</li>
+</ul>
+</li>
+</ol>
+<div class="compare-grid">
+<div class="compare-card"><h4><code>evict</code>（策略性摘树淘汰）</h4>
+    <ul>
+      <li><strong>触发时机</strong>：<code>_allocate</code> 发现空闲页 <code>free_slots</code> 不足时被动触发。</li>
+      <li><strong>作用对象</strong>：Radix Tree 中已共享但 <code>ref_count == 0</code> 的<strong>最旧叶子节点</strong>。</li>
+      <li><strong>行为本质</strong>：按 LRU 策略修改树拓扑、摘除缓存映射，并将释放的物理页归还空闲池。</li>
+    </ul></div>
+<div class="compare-card"><h4><code>free</code>（无条件直接归还）</h4>
+    <ul>
+      <li><strong>触发时机</strong>：<code>cache_req</code> 发现并发竞争重复页，或请求结束释放无法按页入树的尾部时主动触发。</li>
+      <li><strong>作用对象</strong>：从未成功归属到树节点（或已被别人抢先占位）的<strong>私有/冗余物理页</strong>。</li>
+      <li><strong>行为本质</strong>：不碰 Radix Tree 拓扑，直接将物理页起始索引归还 <code>free_slots</code>。</li>
+    </ul></div>
+</div>
+<details class="problem-details"><summary>点击展开：CacheManager / PrefillAdder 协同源码走读与生产 SGLang 模块映射</summary><div class="details-body"><h4>1. <code>CacheManager</code> 核心协同代码（<code>python/minisgl/scheduler/cache.py</code>）</h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">CacheManager</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">match_req</span>(<span class="hljs-params">self, req: PendingReq</span>) -&gt; MatchResult:
+        input_len = req.input_len
+        <span class="hljs-keyword">assert</span> input_len &gt; <span class="hljs-number">0</span>
+        <span class="hljs-comment"># 刻意少匹配最后 1 个 token，保证 Prefill 至少产出首字 logits</span>
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.prefix_cache.match_prefix(req.input_ids[: input_len - <span class="hljs-number">1</span>])
+
+<span class="hljs-meta">    @property</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">available_size</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.prefix_cache.size_info.evictable_size + <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.free_slots) * <span class="hljs-variable language_">self</span>.page_size
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">cache_req</span>(<span class="hljs-params">self, req: Req, *, finished: <span class="hljs-built_in">bool</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        insert_ids = req.input_ids[: req.cached_len]
+        page_indices = <span class="hljs-variable language_">self</span>.page_table[req.table_idx, : req.cached_len]
+        old_handle = req.cache_handle
+        cached_len, new_handle = <span class="hljs-variable language_">self</span>.prefix_cache.insert_prefix(insert_ids, page_indices)
+        <span class="hljs-comment"># 必须在 insert_prefix 完成后再解锁旧句柄，防止旧路径中途被破坏</span>
+        <span class="hljs-variable language_">self</span>.unlock(old_handle)
+        <span class="hljs-comment"># 释放竞争态下已被其他请求抢先缓存的重复页，防止内存泄漏</span>
+        <span class="hljs-variable language_">self</span>._free(page_indices[old_handle.cached_len : cached_len])
+        <span class="hljs-keyword">if</span> finished:
+            <span class="hljs-variable language_">self</span>._free(page_indices[new_handle.cached_len :])  <span class="hljs-comment"># 释放未对齐尾部</span>
+        <span class="hljs-keyword">else</span>:
+            req.cache_handle = new_handle
+            <span class="hljs-variable language_">self</span>.lock(new_handle)                              <span class="hljs-comment"># 继续锁定供 Decode 使用</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_allocate</span>(<span class="hljs-params">self, needed_pages: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">if</span> needed_pages &gt; (free_pages := <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.free_slots)):
+            evicted = <span class="hljs-variable language_">self</span>.prefix_cache.evict((needed_pages - free_pages) * <span class="hljs-variable language_">self</span>.page_size)
+            <span class="hljs-variable language_">self</span>.free_slots = torch.cat([<span class="hljs-variable language_">self</span>.free_slots, evicted[:: <span class="hljs-variable language_">self</span>.page_size]])
+            <span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.free_slots) &gt;= needed_pages
+        allocated = <span class="hljs-variable language_">self</span>.free_slots[:needed_pages]
+        <span class="hljs-variable language_">self</span>.free_slots = <span class="hljs-variable language_">self</span>.free_slots[needed_pages:]
+        <span class="hljs-keyword">return</span> allocated
+</code></pre>
+<h4>2. <code>PrefillAdder._try_allocate_one</code> 双重容量校验（<code>python/minisgl/scheduler/prefill.py</code>）</h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">_try_allocate_one</span>(<span class="hljs-params">self, req: PendingReq</span>) -&gt; <span class="hljs-type">Tuple</span>[BaseCacheHandle, <span class="hljs-built_in">int</span>] | <span class="hljs-literal">None</span>:
+    <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.table_manager.available_size == <span class="hljs-number">0</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">None</span>
+    handle = <span class="hljs-variable language_">self</span>.cache_manager.match_req(req).cuda_handle
+    cached_len = handle.cached_len
+    extend_len = req.input_len - cached_len
+    estimated_len = extend_len + req.output_len
+
+    <span class="hljs-comment"># 第一次检测：加锁前预判容量</span>
+    <span class="hljs-keyword">if</span> estimated_len + <span class="hljs-variable language_">self</span>.reserved_size &gt; <span class="hljs-variable language_">self</span>.cache_manager.available_size:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">None</span>
+    <span class="hljs-variable language_">self</span>.cache_manager.lock(handle)
+    <span class="hljs-comment"># 第二次检测：加锁后 evictable_size 可能缩减，需复核容量并在不足时回滚解锁</span>
+    <span class="hljs-keyword">if</span> estimated_len + <span class="hljs-variable language_">self</span>.reserved_size &gt; <span class="hljs-variable language_">self</span>.cache_manager.available_size:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.cache_manager.unlock(handle)
+
+    table_idx = <span class="hljs-variable language_">self</span>.table_manager.allocate()
+    <span class="hljs-keyword">if</span> cached_len &gt; <span class="hljs-number">0</span>:
+        device_ids = <span class="hljs-variable language_">self</span>.table_manager.token_pool[table_idx][:cached_len]
+        page_entry = <span class="hljs-variable language_">self</span>.table_manager.page_table[table_idx][:cached_len]
+        device_ids.copy_(req.input_ids[:cached_len].pin_memory(), non_blocking=<span class="hljs-literal">True</span>)
+        page_entry.copy_(handle.get_matched_indices())
+    <span class="hljs-keyword">return</span> handle, table_idx
+</code></pre>
+<h4>3. <code>mini-sglang</code> 与生产级 <code>SGLang</code> 模块对照表</h4>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>核心功能</th>
+<th><code>mini-sglang</code>（<code>python/minisgl/</code>）</th>
+<th>生产级 <code>SGLang</code>（<code>python/sglang/</code>）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Radix / 前缀缓存树</td>
+<td><code>kvcache/radix_cache.py</code></td>
+<td><code>srt/mem_cache/radix_cache.py</code>，向 <code>unified_cache/</code>（支持混合注意力的 Unified Radix Cache）与 <code>HiCache</code> 分层缓存演进</td>
+</tr>
+<tr>
+<td>缓存协调（match / lock / free）</td>
+<td><code>scheduler/cache.py</code></td>
+<td>分散在 <code>srt/mem_cache/</code> 与 <code>srt/managers/scheduler.py</code></td>
+</tr>
+<tr>
+<td>调度策略</td>
+<td><code>scheduler/prefill.py</code>（简化 FCFS）</td>
+<td><code>srt/managers/schedule_policy.py</code>（LPM、DFS-Weight、HRRN、FCFS 等）</td>
+</tr>
+<tr>
+<td>物理 KV 显存池</td>
+<td><code>kvcache/mha_pool.py</code></td>
+<td><code>srt/mem_cache/pool/</code> 与 <code>srt/mem_cache/storage/</code></td>
+</tr>
+<tr>
+<td>底层算子与前缀比对</td>
+<td><code>kernel/radix.py</code>、<code>kernel/csrc/jit/store.cu</code></td>
+<td><code>kernels/</code>（<code>ops/</code>、<code>jit/</code>）及独立预编译包 <code>sgl-kernel</code></td>
+</tr>
+</tbody>
+</table></div>
+</div></details>
+<hr>
+<h2 id="05-架构深度对比radixattention-vs-vllm-automatic-prefix-caching"><span class="step-badge">05</span> 架构深度对比：RadixAttention vs vLLM Automatic Prefix Caching</h2>
+<p>在主流开源推理引擎中，前缀缓存演化出两条最具代表性的技术路线：<strong>SGLang 的 Radix Tree（基数树）</strong>与 <strong>vLLM 的 Automatic Prefix Caching（APC，基于链式块哈希 Block Hashing）</strong>。理解两者的底层取舍，对选型与性能调优至关重要。</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>SGLang：Radix Tree（路径压缩基数树）</h4>
+    <p>以显式树拓扑组织所有驻留前缀，每条边保存变长 token 段及其物理槽位列表。天然感知请求之间的<strong>父子与兄弟分支关系</strong>，支持动态原地分裂与自底向上叶子淘汰。</p></div>
+<div class="compare-card"><h4>vLLM APC：Block Hashing（链式定长块哈希）</h4>
+    <p>将 prompt 按固定 <code>block_size</code>（通常 16 或 32 tokens）切块，对每个满块计算前缀链式哈希 <code>H_k = Hash(H_{k-1}, tokens_k)</code>，直接用哈希表映射到物理块 ID。</p></div>
+</div>
+<p>从六大系统工程维度展开横向对比：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>比较维度</th>
+<th>SGLang RadixAttention（Radix Tree）</th>
+<th>vLLM Automatic Prefix Caching（Block Hashing）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>核心索引结构</strong></td>
+<td>路径压缩前缀树（边为变长 token 切片）</td>
+<td>哈希表（<code>prefix_hash → PhysicalTokenBlock</code>）</td>
+</tr>
+<tr>
+<td><strong>匹配最小粒度</strong></td>
+<td>原生支持 <strong><code>page_size = 1</code> 的 token 粒度</strong>（也可按需设为 16/32 对齐分页 Attention 后端）</td>
+<td>强绑定定长 <code>block_size</code>（如 16/32）；未满一整块的尾部或块内首 token 分歧即整块 miss</td>
+</tr>
+<tr>
+<td><strong>前缀查找复杂度</strong></td>
+<td>沿树下行 + C++ <code>std::mismatch</code> 比对，复杂度 $O(L)$，长公共边一次指针跳转</td>
+<td>对每个定长块做顺序哈希查表，共 $L / B$ 次哈希计算与 $O(1)$ 查表</td>
+</tr>
+<tr>
+<td><strong>调度器协同（防缓存抖动）</strong></td>
+<td><strong>原生具备全局树拓扑</strong>：调度器可直接运行 <strong>LPM（最长前缀优先）</strong> 或 <strong>DFS 权重遍历</strong>，将共享前缀的请求聚簇连续执行，极大降低 Cache Thrashing</td>
+<td>哈希表缺乏全局分支拓扑，天然难以按树分支做 DFS 聚簇调度（需额外维护辅助结构）</td>
+</tr>
+<tr>
+<td><strong>驱逐机制</strong></td>
+<td>严格维护 <code>ref_count == 0</code> 叶子最小堆，按 LRU 自底向上逐层摘树并级联回收空父节点</td>
+<td><code>ref_count == 0</code> 的块进入全局 LRU 驱逐队列，按访问时间与块深度（优先淘汰深层尾部块）驱逐</td>
+</tr>
+<tr>
+<td><strong>实现复杂度与扩展性</strong></td>
+<td>需维护节点分裂、父子指针与树锁，实现更精细；但极易自然扩展到 <strong>HiCache（GPU→DRAM→Disk 多级树）</strong>与<strong>混合注意力（Mamba/Sliding Window）的 Unified Radix Cache</strong></td>
+<td>实现极简、无节点分裂与树结构变更开销，在纯固定块大小标准 Transformer 下 CPU 元数据开销极低</td>
+</tr>
+</tbody>
+</table></div>
+<p class="takeaway"><strong>工程法则：</strong>如果业务存在高并发多分支共享（如 Agent 多轮工具调用、Tree-of-Thought、多路由集群前缀亲和调度）或需要 GPU/CPU/SSD 多级分层缓存，Radix Tree 带来的<strong>拓扑感知调度</strong>与<strong>精细分裂能力</strong>具有不可替代的系统红利；而若场景以定长块对齐为主且追求极简管理器开销，链式 Block Hashing 则以极低的实现复杂度胜出。</p>
+<hr>
+<h2 id="06-工程自测题与深度解析"><span class="step-badge">06</span> 工程自测题与深度解析</h2>
+<ol>
+<li><strong>为什么 Prefix Cache 选择路径压缩的 Radix Tree，而不采用逐 token 的普通 Trie？</strong></li>
+</ol>
+<details class="problem-details"><summary>点击查看参考解析</summary><div class="details-body"><p>在 LLM 服务中，System Prompt 与多轮历史通常包含数千至数万个连续无分叉 token。逐 token Trie 会为每一个 token 分配独立对象与子节点字典，导致极高的 CPU 内存开销与深层指针跳转延迟；而 Radix Tree 将连续无分叉的 token 序列压缩进单个节点，节点总数仅与请求的分叉次数成正比，且借助 C++ <code>std::mismatch</code> 对连续内存段做向量化比对，兼顾了极低元数据开销与高匹配吞吐。</p>
+</div></details>
+<ol start="2">
+<li><strong>为什么 <code>CacheManager.match_req</code> 刻意传入 <code>req.input_ids[:input_len - 1]</code> 而不是完整的 <code>req.input_ids</code>？</strong></li>
+</ol>
+<details class="problem-details"><summary>点击查看参考解析</summary><div class="details-body"><p>Prefill 阶段承担双重任务：一是计算并写入未命中 token 的 KV Cache，二是将序列最后一个输入 token 的隐状态送入 LM Head，产出<strong>第一个生成 token 的 logits</strong>。如果允许整条 prompt 100% 命中（<code>cached_len == input_len</code>），未命中计算长度为 0，前向网络没有待计算的输入 token，就无法产生首个输出 token 的 logits。截去最后 1 个 token 保证了至少有 1 个 token 参与前向计算。</p>
+</div></details>
+<ol start="3">
+<li><strong>为什么 <code>PrefillAdder._try_allocate_one</code> 必须在 <code>lock(handle)</code> 前后各检查一次 <code>available_size</code>？</strong></li>
+</ol>
+<details class="problem-details"><summary>点击查看参考解析</summary><div class="details-body"><p><code>available_size = evictable_size + len(free_slots) * page_size</code>。在首次检查通过时，当前请求命中的共享前缀节点可能原本处于 <code>ref_count == 0</code> 的可淘汰状态（被统计在 <code>evictable_size</code> 中）。调用 <code>lock(handle)</code> 后，这些节点从 <code>evictable_size</code> 迁移到 <code>protected_size</code>，导致 <code>available_size</code> 瞬间减少了被新锁定节点的长度。若不做第二次检查，在剩余空间不足以为本请求的新增后缀与 Decode 预留兜底时，后续分配会直接触发断言失败或 OOM；二次检查不通过时立即 <code>unlock(handle)</code> 回滚即可保证调度安全。</p>
+</div></details>
+<ol start="4">
+<li><strong>在 <code>CacheManager.cache_req</code> 中，为什么必须释放 <code>page_indices[old_handle.cached_len : cached_len]</code>？不释放会引发什么故障？</strong></li>
+</ol>
+<details class="problem-details"><summary>点击查看参考解析</summary><div class="details-body"><p>这一区间对应<strong>并发竞争态（Race Condition）</strong>：当本请求在 Prefill 前向计算未命中后缀期间，另一个共享同一前缀的请求抢先完成了计算并把 <code>[old_handle.cached_len, cached_len)</code> 写入了 Radix Tree。当本请求随后调用 <code>insert_prefix</code> 时，树中该段已经绑定了前一个请求的物理槽位，因此 <code>insert_prefix</code> 不会采纳本请求为这段区间新分配的物理页。如果不立刻 <code>_free</code> 这段被丢弃的槽位，这些物理页既不在 <code>free_slots</code> 中，也不在任何 Radix Tree 节点里，会形成永久性的<strong>显存页泄漏</strong>，并触发 <code>check_integrity()</code> 报错。</p>
+</div></details>
+<ol start="5">
+<li><strong>为什么 <code>RadixPrefixCache.evict</code> 只能从 <code>ref_count == 0</code> 的叶子节点开始淘汰？如果在淘汰后父节点变为空叶子该如何处理？</strong></li>
+</ol>
+<details class="problem-details"><summary>点击查看参考解析</summary><div class="details-body"><p>第一，因果注意力决定了任意子孙节点的 KV 语义都依赖其所有祖先前缀，淘汰内部节点会导致整棵子树失效；第二，<code>ref_count &gt; 0</code> 表明有活跃请求正在使用该物理槽位，强行回收会引发显存踩踏。在 <code>evict</code> 的最小堆循环中，每当从 <code>parent.children</code> 摘除一个最旧叶子后，代码都会立即检查 <code>if parent.is_leaf() and parent.ref_count == 0:</code>，若成立则将 <code>parent</code> 压入最小堆，从而实现自底向上的级联回收（根节点因 <code>ref_count = 1</code> 永不被压入）。</p>
+</div></details>
+<ol start="6">
+<li><strong><code>RadixCacheHandle.get_matched_indices()</code> 为什么要沿 <code>parent</code> 走到根后再 <code>reverse()</code> 拼接？</strong></li>
+</ol>
+<details class="problem-details"><summary>点击查看参考解析</summary><div class="details-body"><p>为了保持 O(1) 节点体积与零冗余拷贝，每个 <code>RadixTreeNode</code> 只保存<strong>当前压缩边这一段</strong>的物理索引 <code>_value</code>，而不保存从根到自身的完整索引。匹配返回句柄时只指向最深匹配节点 <code>handle.node</code>；因此还原完整物理槽位必须自底向上沿 <code>parent</code> 回溯至 <code>root_node</code> 逐段收集，再执行 <code>value_list.reverse()</code> 恢复从序列起点到终点的正确顺序，最后 <code>torch.cat</code> 供页表拷贝。</p>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../p2-paged-kv/"><span class="pager-dir">← 上一章 (Part 2.4)</span><span class="pager-title">Paged KV 与显存管理</span></a>
+        <a class="pager-card next" href="../p2-tp-speculative/"><span class="pager-dir">下一章 (Part 2.6) →</span><span class="pager-title">张量并行与投机解码</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#01-为什么需要前缀缓存业务动机与因果注意力约束">01 为什么需要前缀缓存：业务动机与因果注意力约束</a></li><li class="toc-h3"><a href="#11-传统请求绑定式-kv-cache-的瓶颈">1.1 传统请求绑定式 KV Cache 的瓶颈</a></li><li class="toc-h3"><a href="#12-为什么只能复用前缀而不能复用任意片段">1.2 为什么只能复用前缀，而不能复用任意片段？</a></li><li class="toc-h2"><a href="#02-核心数据结构路径压缩-radix-tree-与节点分裂">02 核心数据结构：路径压缩 Radix Tree 与节点分裂</a></li><li class="toc-h3"><a href="#21-为什么选择路径压缩-radix-tree-而非普通-trie">2.1 为什么选择路径压缩 Radix Tree 而非普通 Trie？</a></li><li class="toc-h3"><a href="#22-radixtreenode-数据结构与-mini-sglang-真实定义">2.2 RadixTreeNode 数据结构与 mini-sglang 真实定义</a></li><li class="toc-h3"><a href="#23-c-加速的最长公共前缀比对kernelradixpy">2.3 C++ 加速的最长公共前缀比对（kernel/radix.py）</a></li><li class="toc-h3"><a href="#24-完整推导插入最长前缀匹配与原地分裂a-b-c">2.4 完整推导：插入、最长前缀匹配与原地分裂（A → B → C）</a></li><li class="toc-h2"><a href="#03-核心算法与源码机制匹配插入加锁与-lru-驱逐">03 核心算法与源码机制：匹配、插入、加锁与 LRU 驱逐</a></li><li class="toc-h3"><a href="#31-边界划分索引层radix-tree与物理池mhakvcache">3.1 边界划分：索引层（Radix Tree）与物理池（MHAKVCache）</a></li><li class="toc-h3"><a href="#32-四大核心原语剖析radixprefixcache">3.2 四大核心原语剖析（RadixPrefixCache）</a></li><li class="toc-h2"><a href="#04-完整请求生命周期与-schedulerpage-table-的协同">04 完整请求生命周期：与 Scheduler、Page Table 的协同</a></li><li class="toc-h3"><a href="#41-关键状态对象与工作示例">4.1 关键状态对象与工作示例</a></li><li class="toc-h3"><a href="#42-七步完整生命周期拆解">4.2 七步完整生命周期拆解</a></li><li class="toc-h2"><a href="#05-架构深度对比radixattention-vs-vllm-automatic-prefix-caching">05 架构深度对比：RadixAttention vs vLLM Automatic Prefix Caching</a></li><li class="toc-h2"><a href="#06-工程自测题与深度解析">06 工程自测题与深度解析</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

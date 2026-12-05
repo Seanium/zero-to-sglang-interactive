@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mini-sglang 总体架构与请求旅程 · Zero-to-SGLang 交互精学版</title>
+  <meta name="description" content="多进程模型、ZMQ 通信与端到端源码链路拆解" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Zero-to-SGLang<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">mini-sglang ↗</a>
+      <a class="icon-btn" href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">原课程 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/zero-to-sglang-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">起步与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>课程总览与快速起步</span></a>
+<a class="nav-link" href="../p1-llm-inference/"><span class="nav-part">P1.1</span><span>LLM 与推理本质</span></a>
+<a class="nav-link" href="../p1-gpu-ds-bench/"><span class="nav-part">P1.2</span><span>GPU、数据结构与压测</span></a>
+<div class="sidebar-group-title">手写 mini-sglang</div>
+<a class="nav-link active" href="../p2-architecture/"><span class="nav-part">P2.1</span><span>mini-sglang 架构与请求流</span></a>
+<a class="nav-link" href="../p2-forward-kv/"><span class="nav-part">P2.2</span><span>前向生成与 KV Cache</span></a>
+<a class="nav-link" href="../p2-http-batching/"><span class="nav-part">P2.3</span><span>并发服务与连续批处理</span></a>
+<a class="nav-link" href="../p2-paged-kv/"><span class="nav-part">P2.4</span><span>Paged KV 与显存管理</span></a>
+<a class="nav-link" href="../p2-radix-attention/"><span class="nav-part">P2.5</span><span>RadixAttention 前缀缓存</span></a>
+<a class="nav-link" href="../p2-tp-speculative/"><span class="nav-part">P2.6</span><span>张量并行与投机解码</span></a>
+<div class="sidebar-group-title">生产级 SGLang</div>
+<a class="nav-link" href="../p3-attn-quant/"><span class="nav-part">P3.1</span><span>注意力后端与低精度量化</span></a>
+<a class="nav-link" href="../p3-hicache-scale/"><span class="nav-part">P3.2</span><span>分层缓存与横向扩展</span></a>
+<a class="nav-link" href="../p3-pd-disagg/"><span class="nav-part">P3.3</span><span>Prefill/Decode 分离</span></a>
+<div class="sidebar-group-title">部署与工程实践</div>
+<a class="nav-link" href="../p4-deploy-profile/"><span class="nav-part">P4</span><span>部署、Profiling 与 PR</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 2.1 · Zero-to-SGLang 交互精学版</div>
+        <h1 class="chapter-title">mini-sglang 总体架构与请求旅程</h1>
+        <p class="chapter-subtitle">多进程模型、ZMQ 通信与端到端源码链路拆解</p>
+        <div class="chapter-meta">
+          <span>参考：<a href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">datawhalechina/zero-to-sglang</a> &amp; <a href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">sgl-project/mini-sglang</a></span>
+        </div>
+      </header>
+      <article class="prose"><div class="guide-hero-grid">
+<div class="guide-card accent-blue"><p class="card-tag">01 · 核心抽象</p>
+    <h4>四层职责与核心对象</h4>
+    <p>区分“模型前向”与“推理引擎”，用 <code>SamplingParams</code>、<code>Req</code>、<code>Batch</code>、<code>Context</code> 串联请求状态与运行环境。</p></div>
+<div class="guide-card accent-green"><p class="card-tag">02 · 进程隔离</p>
+    <h4>多进程协同与扩展</h4>
+    <p>将 API Server、Tokenizer、Scheduler/Engine、Detokenizer 拆入独立进程，重叠 I/O、CPU 与 GPU 负载并支持 TP 扩展。</p></div>
+<div class="guide-card accent-amber"><p class="card-tag">03 · 站间通信</p>
+    <h4>ZMQ + MsgPack 协议</h4>
+    <p>基于 <code>PUSH/PULL</code> 与 <code>PUB/SUB</code> 构建零拷贝 IPC 通道，配合自定义 1D Tensor 序列化与 <code>uid</code> 全链路追踪。</p></div>
+<div class="guide-card accent-red"><p class="card-tag">04 · 端到端链路</p>
+    <h4>完整请求生命周期</h4>
+    <p>沿真实源码走通 HTTP SSE 接入、分词、调度计算、采样、增量反分词与客户端断开后的 <code>Abort</code> 资源回收。</p></div>
+</div>
+<p>Part I 从模型和硬件视角阐明了 LLM 推理的计算本质：自回归生成、Prefill 与 Decode 的算力/带宽分化、KV Cache 复用以及 TTFT/TPOT/吞吐等性能指标。然而，能够调用 <code>model(input_ids)</code> 距离一个可用的生产推理服务仍有本质差距——高并发请求如何排队与组批、显存缓存如何分配与回收、生成的 token 如何无乱码地流式回传，都是推理引擎必须解决的系统工程问题。</p>
+<p>本章先建立 <strong>mini-sglang</strong>（对应官方仓库 <code>python/minisgl/</code>）的总体架构视图与进程拓扑，再沿着一条真实 HTTP 请求走读从入口到响应的完整源码链路，并对照生产级 <strong>SGLang</strong> 说明架构演进方向。</p>
+<hr>
+<h2 id="01-从模型调用到推理引擎"><span class="step-badge">01</span> 从模型调用到推理引擎</h2>
+<h3 id="11-最小自回归循环的系统短板">1.1 最小自回归循环的系统短板</h3>
+<p>概念上最简单的自回归生成只需要不到十行代码：</p>
+<pre><code class="hljs language-python">input_ids = tokenizer.encode(prompt)
+
+<span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(max_new_tokens):
+    logits = model(input_ids)
+    next_token = sample(logits[:, -<span class="hljs-number">1</span>, :])
+    input_ids = append(input_ids, next_token)
+
+output = tokenizer.decode(input_ids)
+</code></pre>
+<p>这段脚本仅完成了神经网络的单请求前向计算，在工程落地时立即暴露出两类根本局限：</p>
+<ol>
+<li><strong>计算冗余</strong>：每一步 Decode 都将完整历史 <code>input_ids</code> 重新输入模型，导致计算量随生成长度呈 $O(L^2)$ 增长，缺乏 KV Cache 复用机制。</li>
+<li><strong>缺乏多租户并发编排</strong>：面对同时到达的异构长度请求，系统必须回答六个工程问题——如何排队、哪些请求拼入同一 batch、何时触及停止条件、历史 KV 存在显存何处、请求完成或取消后如何回收显存、增量 token 如何实时转为流式文本。</li>
+</ol>
+<div class="intuition-box"><p class="box-label">核心边界</p>
+<p><strong>模型负责完成神经网络前向计算，推理引擎负责组织这些计算。</strong> 推理引擎决定“为谁算、何时算、算哪些 token，以及算完之后如何保存与释放状态”。</p>
+</div>
+<h3 id="12-推理引擎的四项核心职责">1.2 推理引擎的四项核心职责</h3>
+<p>现代 LLM 推理引擎（如 SGLang、vLLM、mini-sglang）的核心职责可严格归纳为四个维度：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>职责维度</th>
+<th>核心任务</th>
+<th>典型模块（mini-sglang）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>输入输出管理</strong></td>
+<td>接收 HTTP/RPC 请求、应用 Chat Template、文本与 token ID 双向转换、SSE 流式吐字</td>
+<td><code>server/api_server.py</code>、<code>tokenizer/</code></td>
+</tr>
+<tr>
+<td><strong>请求编排</strong></td>
+<td>分配唯一 <code>uid</code>、维护序列进度/已缓存长度/停止条件、处理完成与中途取消清理</td>
+<td><code>core.py</code> (<code>Req</code>)、<code>scheduler/</code></td>
+</tr>
+<tr>
+<td><strong>计算调度</strong></td>
+<td>在延迟与吞吐间权衡，决定每轮执行 Prefill 还是 Decode、动态组批与预算控制</td>
+<td><code>scheduler/scheduler.py</code>、<code>prefill.py</code>、<code>decode.py</code></td>
+</tr>
+<tr>
+<td><strong>状态与内存管理</strong></td>
+<td>管理 GPU KV Cache 池的页表分配、前缀复用、驱逐回收与多卡显存一致性</td>
+<td><code>kvcache/</code>、<code>scheduler/cache.py</code>、<code>table.py</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="13-part-ii-的问题驱动演进路线">1.3 Part II 的问题驱动演进路线</h3>
+<p>直接阅读包含多卡通信、分页缓存与 CUDA Graph 的全量代码容易迷失在细节中。Part II 采用<strong>由瓶颈驱动的增量演进路线</strong>——每一章先定位当前版本的性能或功能短板，再引入针对性机制，并以正确性测试或 Benchmark 验证收益：</p>
+<pre><code class="hljs language-text">先读懂端到端请求流转（第 2 章 · 本节）
+        ↓
+保证单请求前向与采样正确（第 3 章）
+        ↓
+消除 Decode 历史重复计算 → KV Cache（第 4 章）
+        ↓
+突破单进程函数调用限制 → HTTP / 异步流式服务（第 5 章）
+        ↓
+消除静态批处理队头阻塞 → Continuous Batching &amp; Overlap 调度（第 6 章）
+        ↓
+消除连续预分配显存碎片 → Paged KV Cache（第 7 章）
+        ↓
+消除多请求共享前缀重复计算 → RadixAttention（第 8 章）
+        ↓
+突破单卡显存与算力上限 → 多进程 Tensor Parallelism（第 9 章）
+        ↓
+突破逐 token 访存带宽瓶颈 → Speculative Decoding（第 10 章）
+</code></pre>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Part II 章节</th>
+<th>当前版本主要瓶颈</th>
+<th>引入机制</th>
+<th>核心验证指标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Part 2.1（本章）</strong></td>
+<td>未看清源码中请求流转与进程协作边界</td>
+<td>多进程架构、ZMQ 通信与全链路源码走读</td>
+<td>画出完整链路并定位关键类</td>
+</tr>
+<tr>
+<td><strong>Part 2.2</strong></td>
+<td>无法前向生成；Decode 重复计算历史 KV</td>
+<td>Transformer 前向、采样器与 KV Cache Pool</td>
+<td>数值正确性、计算量、TPOT</td>
+</tr>
+<tr>
+<td><strong>Part 2.3</strong></td>
+<td>仅支持离线调用；批处理存在队头等待</td>
+<td>FastAPI SSE、Continuous Batching、Overlap 调度</td>
+<td>端到端吞吐、TTFT、GPU 利用率</td>
+</tr>
+<tr>
+<td><strong>Part 2.4</strong></td>
+<td>连续 KV 预分配造成严重内外碎片</td>
+<td>Paged KV Cache 与虚拟页表映射</td>
+<td>显存利用率、最大并发请求数</td>
+</tr>
+<tr>
+<td><strong>Part 2.5</strong></td>
+<td>相同 System Prompt / 多轮历史重复 Prefill</td>
+<td>RadixAttention 前缀树缓存与 LRU 驱逐</td>
+<td>前缀命中率、TTFT 降幅</td>
+</tr>
+<tr>
+<td><strong>Part 2.6</strong></td>
+<td>单卡容量受限；Decode 仍受限于访存带宽</td>
+<td>多进程 TP（PyNCCL）与投机解码</td>
+<td>多卡加速比、Draft 接受率</td>
+</tr>
+</tbody>
+</table></div>
+<p class="takeaway"><strong>工程法则：</strong>学习或设计任何推理引擎优化机制时，始终围绕四个问题展开：① 当前瓶颈在算力、访存还是调度？② 新机制改写了哪条控制流或数据流？③ 引入了哪些核心数据结构与接口？④ 用什么可复现的指标（TTFT / TPOT / 吞吐 / 显存占用）证明其收益？</p>
+<hr>
+<h2 id="02-逻辑分层数据流与核心对象模型"><span class="step-badge">02</span> 逻辑分层、数据流与核心对象模型</h2>
+<h3 id="21-逻辑职责分层-vs-运行时进程视图">2.1 逻辑职责分层 vs 运行时进程视图</h3>
+<p>分析复杂系统时，必须区分<strong>逻辑分层（模块做什么）</strong>与<strong>物理进程划分（代码在哪个进程运行）</strong>——模块边界并不一定等于进程边界。</p>
+<figure class="book-figure"><img src="../assets/images/part2/1-1-mini_sglang%E7%9A%84%E6%80%BB%E4%BD%93%E6%9E%B6%E6%9E%84.png" alt="图 1.1 mini-sglang 的四层逻辑职责划分：接口层、编排层、执行层与状态/内存层" loading="lazy" /><figcaption>图 1.1 mini-sglang 的四层逻辑职责划分：接口层、编排层、执行层与状态/内存层</figcaption></figure>
+<p>从逻辑职责上看，mini-sglang 分为四层：</p>
+<ul>
+<li><strong>接口层</strong>：处理外部协议接入（OpenAI 兼容 HTTP API / Python <code>LLM</code> 接口）与文本编解码；</li>
+<li><strong>编排层</strong>：维护请求生命周期、等待队列与运行队列，决定每一轮的计算批次；</li>
+<li><strong>执行层</strong>：封装模型结构、Attention 后端、CUDA Graph 重放与采样算子；</li>
+<li><strong>状态与内存层</strong>：管理 Token 池、页表（Page Table）与 GPU KV Cache 物理块。</li>
+</ul>
+<p>当映射到运行时进程时，mini-sglang 的在线服务（Online Serving）将上述四层组织为协作的多进程拓扑：</p>
+<figure class="book-figure"><img src="../assets/images/part2/1-2-mini_sglang%E8%BF%9B%E7%A8%8B%E8%A7%86%E5%9B%BE.png" alt="图 1.2 mini-sglang 的运行时进程视图：API Server、Tokenizer/Detokenizer Worker 与内置 Engine 的 Scheduler Worker" loading="lazy" /><figcaption>图 1.2 mini-sglang 的运行时进程视图：API Server、Tokenizer/Detokenizer Worker 与内置 Engine 的 Scheduler Worker</figcaption></figure>
+<p>注意图中最关键的架构决策：<strong>Scheduler 与 Engine 位于同一个进程（<code>minisgl-TP{i}-scheduler</code>）</strong>。这是因为调度器每轮都需要直接读写 GPU 页表、Token 池并同步驱动前向计算，将二者置于同一地址空间可通过普通函数调用实现零序列化开销的紧密配合；而 API Server、Tokenizer 与 Detokenizer 则拆分到独立进程，避免网络 I/O 和 CPU 字符串处理阻塞 GPU 调度循环。</p>
+<h3 id="22-控制路径数据路径与请求状态机">2.2 控制路径、数据路径与请求状态机</h3>
+<p>请求进入系统后，会在模块间同时驱动<strong>控制路径</strong>与<strong>数据路径</strong>：</p>
+<figure class="book-figure"><img src="../assets/images/part2/1-3-%E6%95%B0%E6%8D%AE%E6%B5%81.png" alt="图 1.3 mini-sglang 的控制路径与数据路径：控制流决定算谁，数据流传递张量与 KV Cache" loading="lazy" /><figcaption>图 1.3 mini-sglang 的控制路径与数据路径：控制流决定算谁，数据流传递张量与 KV Cache</figcaption></figure>
+<div class="compare-grid">
+<div class="compare-card"><h4>控制路径（Control Path）</h4>
+    <p>决定<strong>“这一轮算谁、何时结束、如何回收”</strong>。流经 API Server、Tokenizer、Scheduler 与 CacheManager，传递 <code>uid</code>、采样参数、请求排队状态、批次划分决策及中断信号（<code>AbortMsg</code>）。</p></div>
+<div class="compare-card"><h4>数据路径（Data Path）</h4>
+    <p>决定<strong>“这一轮拿什么张量计算”</strong>。流经 <code>TokenPool</code>、<code>Batch</code>、<code>ModelRunner</code>、<code>Attention Backend</code> 与 <code>Sampler</code>，传递 <code>input_ids</code>、位置编码索引 <code>positions</code>、物理写入地址 <code>out_loc</code>、<code>logits</code> 与 GPU KV Cache。</p></div>
+</div>
+<p>从控制路径的视角，一条请求在引擎内部经历五个抽象生命周期状态：</p>
+<figure class="book-figure"><img src="../assets/images/part2/1-4-%E7%AE%80%E5%8C%96%E7%8A%B6%E6%80%81%E6%9C%BA.png" alt="图 1.4 请求的简化生命周期状态机：WAITING → PREFILL → DECODE → FINISHED / ABORTED" loading="lazy" /><figcaption>图 1.4 请求的简化生命周期状态机：WAITING → PREFILL → DECODE → FINISHED / ABORTED</figcaption></figure>
+<ul>
+<li><strong><code>WAITING</code></strong>：请求已通过长度校验进入 <code>PrefillManager</code> 等待队列，尚未分配计算槽位；</li>
+<li><strong><code>PREFILL</code></strong>：一次性（或分块 Chunked Prefill）处理 prompt 中尚未缓存的 token，建立初始 KV Cache 并输出首个生成 token；</li>
+<li><strong><code>DECODE</code></strong>：进入 <code>DecodeManager</code> 运行集合，每步仅前向 1 个最新 token 并追加对应 KV Cache；</li>
+<li><strong><code>FINISHED</code></strong>：达到 <code>max_tokens</code>（<code>remain_len == 0</code>）或采样到 <code>eos_token_id</code>（且 <code>ignore_eos=False</code>），释放页表槽位并将有效 KV 前缀保留至前缀缓存树；</li>
+<li><strong><code>ABORTED</code></strong>：客户端中途断开连接、超时或异常，触发跨进程取消并立即回收显存与槽位。</li>
+</ul>
+<h3 id="23-源码目录地图与按问题定位索引">2.3 源码目录地图与按问题定位索引</h3>
+<p>官方 mini-sglang 源码位于 <code>python/minisgl/</code>，按职责划分为清晰的子包（参考 <code>upstream-minisgl/python/minisgl/</code>）：</p>
+<pre><code class="hljs language-text">python/minisgl/
+├── core.py          # 跨模块共享数据结构：SamplingParams, Req, Batch, Context
+├── __main__.py      # python -m minisgl 启动入口
+├── server/          # API Server (api_server.py)、参数解析 (args.py)、多进程拉起 (launch.py)
+├── llm/             # 面向离线 Python 批处理的单进程 LLM 类 (llm.py)
+├── message/         # 进程间可序列化消息：frontend.py, tokenizer.py, backend.py, utils.py
+├── tokenizer/       # 统一 Worker 入口 (server.py)、分词 (tokenize.py)、有状态反分词 (detokenize.py)
+├── scheduler/       # 调度主循环 (scheduler.py)、ZMQ/TP I/O (io.py)、prefill/decode/cache/table 管理
+├── engine/          # 单卡执行引擎 (engine.py)、采样器 (sample.py)、CUDA Graph 封装 (graph.py)
+├── models/          # 模型定义（Llama, Qwen2, Qwen3, Qwen3-MoE, Mistral）与权重加载 (weight.py)
+├── layers/          # 支持 TP 切分的线性层、RMSNorm、RoPE、Attention 封装
+├── attention/       # Attention 后端抽象与 FlashAttention / FlashInfer / TRT-LLM 实现
+├── kvcache/         # KV Cache 物理显存池（MHA Pool）与 Radix/Naive 缓存管理器
+├── moe/             # MoE 融合计算后端
+├── distributed/     # PyNCCL / Gloo 通信组与 TP Rank 元信息
+├── kernel/          # 底层 CUDA / Triton / C++ Kernel
+└── utils/           # ZMQ 队列封装 (mp.py)、日志、HF 权重工具
+</code></pre>
+<h3 id="24-核心共享对象深度剖析corepy">2.4 核心共享对象深度剖析：<code>core.py</code></h3>
+<p>整个 mini-sglang 的模块接口通过 <code>python/minisgl/core.py</code> 中定义的四个核心类紧耦合协作：</p>
+<pre><code class="hljs language-text">Context（全局执行单例 _GLOBAL_CTX）
+  ├── kv_cache: BaseKVCachePool        # 物理显存 KV 池
+  ├── page_table: torch.Tensor         # [max_running_req + 1, aligned_max_seq_len] 逻辑→物理索引表
+  ├── attn_backend / moe_backend       # 注意力与 MoE 计算后端
+  └── _batch: Batch                    # 当前正在前向的批次（通过 forward_batch 上下文绑定）
+          └── reqs: List[Req]          # 批次内所有请求
+                  ├── SamplingParams   # 温度、top_k、top_p、max_tokens、ignore_eos
+                  └── cache_handle     # Radix/Naive 前缀缓存句柄
+</code></pre>
+<p>这四个对象的关键字段与设计细节如下（源自真实 <code>minisgl/core.py</code>）：</p>
+<ol>
+<li>
+<p><strong><code>SamplingParams</code></strong>：统一封装采样超参，并通过只读属性判断整条请求是否可走贪心快路径：</p>
+<pre><code class="hljs language-python"><span class="hljs-meta">@property</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">is_greedy</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">bool</span>:
+    <span class="hljs-keyword">return</span> (<span class="hljs-variable language_">self</span>.temperature &lt;= <span class="hljs-number">0.0</span> <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.top_k == <span class="hljs-number">1</span>) <span class="hljs-keyword">and</span> <span class="hljs-variable language_">self</span>.top_p == <span class="hljs-number">1.0</span>
+</code></pre>
+</li>
+<li>
+<p><strong><code>Req</code></strong>：单条请求在后端的完整状态载体，重点区分三个长度指针：</p>
+<ul>
+<li><code>cached_len</code>：前缀已有多少 token 的 KV Cache 处于有效可复用状态（前缀命中时可 $>0$）；</li>
+<li><code>device_len</code>：当前请求在设备侧已推进到的总序列长度（初始化为 <code>len(input_ids)</code>）；</li>
+<li><code>max_device_len</code>：<code>len(input_ids) + output_len</code>，决定生成上限。</li>
+</ul>
+<p>由此派生出调度与 Attention 最核心的两个动态长度：
+\[
+   \text{extend\_len} = \text{device\_len} - \text{cached\_len}, \qquad \text{remain\_len} = \text{max\_device\_len} - \text{device\_len}
+   \]</p>
+<ul>
+<li><code>extend_len</code> 表示本轮前向<strong>真正需要计算的 token 数</strong>（Prefill 时为未命中前缀长度，Decode 时恒为 $1$）；</li>
+<li><code>remain_len &gt; 0</code> 即 <code>req.can_decode</code>，控制是否继续生成；</li>
+<li>每次前向完成后调用 <code>req.complete_one()</code>，原子更新 <code>cached_len = device_len</code> 且 <code>device_len += 1</code>；拿到新采样 token 后调用 <code>req.append_host(next_token)</code> 拼接至 CPU 侧 <code>input_ids</code>。</li>
+<li><code>table_idx</code> 指向该请求在 <code>page_table</code> 和 <code>token_pool</code> 中独占的行号。</li>
+</ul>
+</li>
+<li>
+<p><strong><code>Batch</code></strong>：承接 Scheduler 调度结果并送入 Engine 的数据载体：</p>
+<ul>
+<li><code>phase: Literal[&quot;prefill&quot;, &quot;decode&quot;]</code>：明确区分两阶段（二者在输入拼接方式、Attention Metadata 与 CUDA Graph 复用策略上完全不同）；</li>
+<li><code>input_ids</code>、<code>positions</code>、<code>out_loc</code>（写入物理 KV 池的槽位坐标）由 Scheduler 在 <code>_prepare_batch</code> 中一次性构造；</li>
+<li><code>padded_reqs</code>：当启用 CUDA Graph 重放时，用 <code>Engine.dummy_req</code>（指向额外预留的 dummy 页）将 batch 补齐至已捕获的静态 batch size；</li>
+<li><code>attn_metadata</code>：由具体 Attention 后端（FlashAttention / FlashInfer / TRT-LLM）填充的核函数元数据。</li>
+</ul>
+</li>
+<li>
+<p><strong><code>Context</code></strong>：通过 <code>@contextmanager def forward_batch(self, batch: Batch)</code> 绑定当前活跃批次，并暴露 <code>get_global_ctx()</code> 单例。这样模型各层（如 <code>Attention</code>、<code>Linear</code>）在 <code>model.forward()</code> 时无需层层透传 <code>kv_cache</code>、<code>page_table</code> 和 <code>attn_metadata</code>，保持模型定义干净简洁。</p>
+</li>
+</ol>
+<div class="intuition-box"><p class="box-label">在线服务 vs 离线推理的架构复用：<code>llm/llm.py</code></p>
+<p><code>minisgl/llm/llm.py</code> 中的 <code>LLM</code> 类直接继承自 <code>Scheduler</code>，并在构造时传入 <code>offline_mode=True</code>。查看 <code>scheduler/io.py</code> 可发现，当 <code>offline_mode=True</code> 时，<code>SchedulerIOMixin</code> 跳过所有 ZMQ Socket 初始化，将 <code>receive_msg</code> / <code>send_result</code> 重定向到 <code>LLM.offline_receive_msg</code> 和 <code>LLM.offline_send_result</code>。离线脚本由此得以在<strong>单进程内零 IPC 开销</strong>复用完全相同的调度循环、Paged KV Cache、RadixAttention 与 CUDA Graph 引擎，仅通过抛出 <code>RequestAllFinished</code> 异常退出 <code>run_forever()</code>。</p>
+</div>
+<hr>
+<h2 id="03-多进程隔离与-zmq-ipc-通信拓扑"><span class="step-badge">03</span> 多进程隔离与 ZMQ IPC 通信拓扑</h2>
+<h3 id="31-为什么必须拆分为多进程">3.1 为什么必须拆分为多进程？</h3>
+<p>在线推理服务同时承受三种性质截然不同的计算负载：HTTP 收发属于<strong>网络 I/O 密集型</strong>，Tokenizer / Detokenizer 属于<strong>CPU 字符串计算密集型</strong>，模型前向属于<strong>GPU 算力/显存带宽密集型</strong>。若全部塞进单个 Python 进程（受 GIL 制约），任何一次长 Prompt 分词或 JSON 序列化都会直接造成 GPU 调度循环停顿（Bubble）。</p>
+<p>将系统拆分为多进程带来四项工程收益，同时也引入明确的架构权衡：</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>多进程的核心收益</h4>
+    <ul>
+      <li><strong>异构阶段流水线重叠</strong>：当请求 A 在 GPU 执行 Decode 时，Tokenizer 进程可并行对新到达的长文本请求 B 分词，Detokenizer 并行将上一步 token 转为文本，消除 CPU 对 GPU 的阻塞。</li>
+      <li><strong>多卡张量并行（TP）协同</strong>：每张 GPU 独占一个 <code>minisgl-TP{i}-scheduler</code> 进程（绑定 <code>cuda:{i}</code>），通过集体通信同步前向张量。</li>
+      <li><strong>按瓶颈独立水平扩容</strong>：长上下文场景下若 CPU 分词成为瓶颈，可直接调大 <code>--num-tokenizer N</code> 增配 CPU Worker，无需复制昂贵的 GPU 模型权重。</li>
+      <li><strong>清晰的故障与日志边界</strong>：所有跨进程控制流均携带 <code>uid</code>，通过分进程日志可快速定位延迟或异常发生在接入层、分词层还是调度执行层。</li>
+    </ul></div>
+<div class="compare-card"><h4>架构权衡与代价（Tradeoffs）</h4>
+    <ul>
+      <li><strong>序列化与 IPC 延迟</strong>：原本的内存引用传递变为 MsgPack 编码 + Unix Domain Socket 拷贝。</li>
+      <li><strong>多卡调度强一致性约束</strong>：TP 的多个 Scheduler Worker 必须看到完全相同的请求顺序与数量，否则会在 NCCL AllReduce 处发生死锁。</li>
+      <li><strong>进程生命周期与容错</strong>：多进程隔离不等于自动容错。任意 Worker 异常退出会导致其持有的解码状态或显存句柄丢失，必须协调优雅退出与清理。</li>
+      <li><strong>跨机扩展边界</strong>：单机多进程无法直接解决跨节点 PD 分离（Prefill/Decode Disaggregation），后者还需引入跨机 RDMA KV Cache 传输与全局路由。</li>
+    </ul></div>
+</div>
+<h3 id="32-启动编排与进程就绪同步serverlaunchpy">3.2 启动编排与进程就绪同步（<code>server/launch.py</code>）</h3>
+<p>执行 <code>python -m minisgl --model &quot;Qwen/Qwen3-0.6B&quot;</code> 后，<code>server/launch.py</code> 采用 <code>mp.set_start_method(&quot;spawn&quot;, force=True)</code> 拉起全部子进程（CUDA 环境下禁止 <code>fork</code>，否则会破坏驱动上下文），并通过 <code>mp.Queue</code> 收集所有子进程的就绪握手：</p>
+<ul>
+<li>启动 <code>world_size</code> 个 <code>minisgl-TP{i}-scheduler</code> 进程（内部调用 <code>Scheduler(args)</code> 初始化 <code>Engine</code>、加载权重、预分配 KV Cache、捕获 CUDA Graph；所有 TP Rank 通过 <code>scheduler.sync_all_ranks()</code> 完成 CPU Gloo Barrier 后，仅 Rank 0 向 <code>ack_queue</code> 写入 <code>&quot;Scheduler is ready&quot;</code>）；</li>
+<li>启动 1 个 <code>minisgl-detokenizer-0</code> 进程；</li>
+<li>启动 <code>num_tokenizer</code> 个 <code>minisgl-tokenizer-{i}</code> 进程（注意：在 <code>server/args.py</code> 中 <code>num_tokenizer</code> 默认为 <code>0</code>，此时 <code>share_tokenizer=True</code>，单个 <code>minisgl-detokenizer-0</code> 进程同时兼任分词与反分词；若指定 <code>--num-tokenizer 4</code>，则额外拉起 4 个独立分词进程，实现读写解耦）；</li>
+<li>主进程循环等待 <code>num_tokenizers + 2</code> 条 ACK 确认所有模型与词表加载完毕后，再启动 FastAPI + Uvicorn 对外提供 HTTP 服务。</li>
+</ul>
+<h3 id="33-zmq-ipc-通道拓扑与自定义-msgpack-协议">3.3 ZMQ IPC 通道拓扑与自定义 MsgPack 协议</h3>
+<p>mini-sglang 进程间所有控制消息均通过 <code>utils/mp.py</code> 封装的 ZeroMQ Unix Domain Socket（<code>ipc:///tmp/minisgl_*</code>）传输，后缀拼接主进程 PID（<code>.pid=&lt;os.getpid()&gt;</code>）以支持单机多实例并存。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>ZMQ 通道属性</th>
+<th>默认 IPC 地址</th>
+<th>Socket 模式</th>
+<th>发送方 → 接收方</th>
+<th>承载消息类型</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zmq_tokenizer_addr</code></td>
+<td><code>ipc:///tmp/minisgl_4.pid=…</code>（共享时复用 <code>_1</code>）</td>
+<td><code>ZmqAsyncPushQueue</code> → <code>ZmqPullQueue</code></td>
+<td>API Server → Tokenizer Worker(s)</td>
+<td><code>TokenizeMsg</code>、<code>AbortMsg</code></td>
+</tr>
+<tr>
+<td><code>zmq_backend_addr</code></td>
+<td><code>ipc:///tmp/minisgl_0.pid=…</code></td>
+<td><code>ZmqPushQueue</code> → <code>ZmqPullQueue</code></td>
+<td>Tokenizer Worker(s) → Scheduler Rank 0</td>
+<td><code>UserMsg</code>、<code>AbortBackendMsg</code>、<code>ExitMsg</code></td>
+</tr>
+<tr>
+<td><code>zmq_scheduler_broadcast_addr</code></td>
+<td><code>ipc:///tmp/minisgl_2.pid=…</code></td>
+<td><code>ZmqPubQueue</code> → <code>ZmqSubQueue</code></td>
+<td>Scheduler Rank 0 → Scheduler Rank 1..TP-1</td>
+<td>原始字节广播（保证全 Rank 消息完全一致）</td>
+</tr>
+<tr>
+<td><code>zmq_detokenizer_addr</code></td>
+<td><code>ipc:///tmp/minisgl_1.pid=…</code></td>
+<td><code>ZmqPushQueue</code> → <code>ZmqPullQueue</code></td>
+<td>Scheduler Rank 0 → Detokenizer Worker</td>
+<td><code>DetokenizeMsg</code> / <code>BatchTokenizerMsg</code></td>
+</tr>
+<tr>
+<td><code>zmq_frontend_addr</code></td>
+<td><code>ipc:///tmp/minisgl_3.pid=…</code></td>
+<td><code>ZmqPushQueue</code> → <code>ZmqAsyncPullQueue</code></td>
+<td>Detokenizer Worker → API Server</td>
+<td><code>UserReply</code> / <code>BatchFrontendMsg</code></td>
+</tr>
+</tbody>
+</table></div>
+<h4>三个值得借鉴的 IPC 工程细节</h4>
+<ol>
+<li><strong>为什么使用 <code>PUSH/PULL</code> 负载均衡而非手动路由？</strong>
+当 <code>--num-tokenizer N &gt; 0</code> 时，API Server 的 <code>ZmqAsyncPushQueue</code> 绑定 <code>zmq_tokenizer_addr</code>（<code>create=True</code>），多个 Tokenizer 进程以 <code>PULL</code> 模式连接该地址。ZeroMQ 底层自动以轮询（Round-Robin）方式将 <code>TokenizeMsg</code> 均匀分发给空闲的分词进程，无需在应用层手写负载均衡器。</li>
+<li><strong>TP 多卡如何保证消息完全同步？（<code>scheduler/io.py</code>）</strong>
+当 <code>tp_info.size &gt; 1</code> 时，仅 Rank 0 从 <code>zmq_backend_addr</code> 拉取原始字节（<code>get_raw()</code>）。为避免其他 Rank 漏读或多读导致各卡批次不一致，Rank 0 先把本轮积压的原始消息数量 <code>len(pending_raw_msgs)</code> 通过 <code>self.tp_cpu_group.broadcast(src_tensor, root=0)</code> 同步给所有非主 Rank，再用 <code>ZmqPubQueue.put_raw(raw)</code> 零反序列化直接广播原始字节，其余 Rank 严格按接收到的数量循环 <code>self._recv_from_rank0.get()</code>。</li>
+<li><strong>MsgPack + 1D Tensor 二进制序列化（<code>message/utils.py</code>）</strong>
+<code>ZmqPushQueue.put()</code> 不使用存在安全与性能隐患的 <code>pickle</code>，而是用 <code>msgpack.packb(..., use_bin_type=True)</code> 配合 <code>socket.send(event, copy=False)</code> 零拷贝发送。遇到 <code>UserMsg.input_ids</code> 这类 1D <code>torch.Tensor</code> 时，<code>serialize_type()</code> 将其编码为 <code>{&quot;__type__&quot;: &quot;Tensor&quot;, &quot;buffer&quot;: tensor.numpy().tobytes(), &quot;dtype&quot;: str(tensor.dtype)}</code>，接收端直接 <code>np.frombuffer</code> 还原为 <code>torch.Tensor</code>，兼顾跨进程安全与高吞吐。</li>
+</ol>
+<hr>
+<h2 id="04-一个请求的完整旅程端到端链路与源码走读"><span class="step-badge">04</span> 一个请求的完整旅程：端到端链路与源码走读</h2>
+<p>当客户端向 <code>/v1/chat/completions</code> 发送一条流式对话请求（例如“什么是 KV Cache？”）时，数据在各进程间经历完整的闭环流转：</p>
+<figure class="book-figure"><img src="../assets/images/part2/2-1-%E8%AF%B7%E6%B1%82%E6%B5%81%E8%BD%AC.png" alt="图 2.1 请求在 API Server、Tokenizer、Scheduler/Engine 与 Detokenizer 间的完整流转与三次表示转换" loading="lazy" /><figcaption>图 2.1 请求在 API Server、Tokenizer、Scheduler/Engine 与 Detokenizer 间的完整流转与三次表示转换</figcaption></figure>
+<p>整条链路完成<strong>三次核心数据表示转换</strong>，并由同一个全局唯一整数 <strong><code>uid</code></strong> 贯穿始终：</p>
+<ol>
+<li><strong>文本 / 对话消息 $\rightarrow$ <code>int32</code> Token IDs</strong>（Tokenizer）；</li>
+<li><strong>上下文 Token IDs + KV Cache $\rightarrow$ Logits $\rightarrow$ Next Token ID</strong>（Scheduler + Engine 循环执行）；</li>
+<li><strong>Token ID 序列 $\rightarrow$ 增量无损 UTF-8 字符串</strong>（Detokenizer）。</li>
+</ol>
+<p>在深入逐文件源码之前，你可以先通过下方交互模拟器单步观察请求在各进程与 ZMQ 队列间的流转、批次调度循环以及流式 SSE 输出过程：</p>
+<div class="interactive-widget" data-widget="sgl-request-flow"></div>
+<h3 id="41-动手启动与观察运行进程">4.1 动手启动与观察运行进程</h3>
+<p>在本地或 GPU 容器中，可用四条命令快速复现完整的在线服务与观测链路：</p>
+<pre><code class="hljs language-bash"><span class="hljs-comment"># 1. 启动 mini-sglang 服务（默认监听 127.0.0.1:1919，--num-tokenizer 设为 4 可观察独立分词进程）</span>
+python -m minisgl --model <span class="hljs-string">&quot;Qwen/Qwen3-0.6B&quot;</span> --num-tokenizer 1
+
+<span class="hljs-comment"># 2. 发送 OpenAI 兼容流式请求，观察 SSE 增量输出与末尾 data: [DONE]</span>
+curl http://localhost:1919/v1/chat/completions \
+  -H <span class="hljs-string">&quot;Content-Type: application/json&quot;</span> \
+  -d <span class="hljs-string">&#x27;{
+    &quot;model&quot;: &quot;Qwen/Qwen3-0.6B&quot;,
+    &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;什么是 KV Cache？&quot;}],
+    &quot;max_tokens&quot;: 128,
+    &quot;stream&quot;: true
+  }&#x27;</span>
+
+<span class="hljs-comment"># 3. 观察进程树（API Server 主进程 + TP0 Scheduler + Tokenizer + Detokenizer）</span>
+ps aux | grep <span class="hljs-string">&#x27;[m]inisgl&#x27;</span>
+
+<span class="hljs-comment"># 4. 在源码中按消息类型追踪跨进程通信边界</span>
+rg -n <span class="hljs-string">&#x27;TokenizeMsg|UserMsg|DetokenizeMsg|UserReply|AbortMsg|AbortBackendMsg&#x27;</span> python/minisgl
+</code></pre>
+<h3 id="42-逐站源码解剖六大核心站点">4.2 逐站源码解剖（六大核心站点）</h3>
+<h4>站点 1：前台接入与事件唤醒（<code>server/api_server.py</code>）</h4>
+<p>请求到达 FastAPI 路由 <code>/v1/chat/completions</code> 后，<code>FrontendManager</code> 执行四步非阻塞操作：</p>
+<ol>
+<li><strong>发号与建档</strong>：<code>uid = state.new_user()</code> 生成单调递增整数 <code>uid</code>，并在 <code>ack_map[uid] = []</code> 和 <code>event_map[uid] = asyncio.Event()</code> 注册等待槽位；</li>
+<li><strong>入队异步发送</strong>：将 <code>messages</code>（或 <code>prompt</code>）与 <code>SamplingParams</code> 封装为 <code>TokenizeMsg</code>，通过 <code>ZmqAsyncPushQueue</code> 投递给 Tokenizer；</li>
+<li><strong>立即返回流句柄</strong>：当 <code>req.stream=True</code> 时立即返回 <code>StreamingResponse(state.stream_with_cancellation(state.stream_chat_completions(uid), request, uid))</code>，保持 HTTP 长连接并让出事件循环继续接入其他并发请求；</li>
+<li><strong>后台统一收件箱</strong>：全局仅启动一个常驻协程 <code>listen()</code>，持续 <code>await self.recv_tokenizer.get()</code> 接收来自 Detokenizer 的 <code>UserReply</code>（或批量 <code>BatchFrontendMsg</code>），按 <code>msg.uid</code> 追加到 <code>ack_map[uid]</code> 并触发 <code>event_map[uid].set()</code>，唤醒对应请求的 <code>wait_for_ack(uid)</code> 协程输出 SSE 块。</li>
+</ol>
+<h4>站点 2：统一分词 Worker 与 Chat Template（<code>tokenizer/server.py</code> &amp; <code>tokenize.py</code>）</h4>
+<p><code>minisgl-tokenizer-{i}</code> 与 <code>minisgl-detokenizer-0</code> 共用同一个入口函数 <code>tokenize_worker()</code>。它在一个无限循环中通过 <code>recv_listener.get()</code> 拉取消息（最多聚合 <code>local_bs</code> 条），再按消息类型分流：</p>
+<ul>
+<li>收到 <code>TokenizeMsg</code> → 交给 <code>TokenizeManager.tokenize()</code>：若 <code>msg.text</code> 为多轮对话列表，先调用 <code>tokenizer.apply_chat_template(msg.text, tokenize=False, add_generation_prompt=True)</code> 拼接模型角色模板，再编码为 1D <code>int32</code> CPU Tensor，装入 <code>UserMsg(uid, input_ids, sampling_params)</code> 推送给 <code>zmq_backend_addr</code>；</li>
+<li>收到 <code>DetokenizeMsg</code> → 交给 <code>DetokenizeManager.detokenize()</code>，输出 <code>UserReply</code> 推回 <code>zmq_frontend_addr</code>；</li>
+<li>收到 <code>AbortMsg</code> → 直接转换为 <code>AbortBackendMsg(uid)</code> 转发给 Scheduler。</li>
+</ul>
+<h4>站点 3：调度主循环与 Overlap 隐藏延迟（<code>scheduler/scheduler.py</code>）</h4>
+<p>Scheduler 收到 <code>UserMsg</code> 后，先在 <code>_process_one_msg()</code> 中检查 <code>max_output_len = self.engine.max_seq_len - len(msg.input_ids)</code>：若输入已超模型最大上下文则丢弃该请求；若 <code>sampling_params.max_tokens &gt; max_output_len</code> 则自动截断，随后调用 <code>self.prefill_manager.add_one_req(msg)</code> 放入等待队列。</p>
+<p>在主循环中，mini-sglang 提供了<strong>普通循环（<code>normal_loop</code>）</strong>与默认启用的<strong>重叠调度循环（<code>overlap_loop</code>）</strong>两种模式：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># scheduler/scheduler.py（核心对比）</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">normal_loop</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-literal">None</span>:
+    blocking = <span class="hljs-keyword">not</span> (<span class="hljs-variable language_">self</span>.prefill_manager.runnable <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.decode_manager.runnable)
+    <span class="hljs-keyword">for</span> msg <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.receive_msg(blocking=blocking):        <span class="hljs-comment"># ① 收消息（空闲时阻塞，有任务时不阻塞）</span>
+        <span class="hljs-variable language_">self</span>._process_one_msg(msg)
+    forward_input = <span class="hljs-variable language_">self</span>._schedule_next_batch()            <span class="hljs-comment"># ② Prefill 优先组批 + 准备页表/元数据</span>
+    ongoing = (forward_input, <span class="hljs-variable language_">self</span>._forward(forward_input)) <span class="hljs-keyword">if</span> forward_input <span class="hljs-keyword">else</span> <span class="hljs-literal">None</span>  <span class="hljs-comment"># ③ GPU 执行</span>
+    <span class="hljs-variable language_">self</span>._process_last_data(ongoing)                       <span class="hljs-comment"># ④ 同步拷贝、判定结束、发送 DetokenizeMsg</span>
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">overlap_loop</span>(<span class="hljs-params">self, last_data: ForwardData | <span class="hljs-literal">None</span></span>) -&gt; ForwardData | <span class="hljs-literal">None</span>:
+    blocking = <span class="hljs-keyword">not</span> (last_data <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span> <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.prefill_manager.runnable <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.decode_manager.runnable)
+    <span class="hljs-keyword">for</span> msg <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.receive_msg(blocking=blocking):
+        <span class="hljs-variable language_">self</span>._process_one_msg(msg)
+    forward_input = <span class="hljs-variable language_">self</span>._schedule_next_batch()
+    ongoing_data = <span class="hljs-literal">None</span>
+    <span class="hljs-keyword">if</span> forward_input <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.engine_stream_ctx:                       <span class="hljs-comment"># 在 Engine 专用 CUDA Stream 启动第 N 轮计算</span>
+            <span class="hljs-variable language_">self</span>.engine.stream.wait_stream(<span class="hljs-variable language_">self</span>.stream)
+            ongoing_data = (forward_input, <span class="hljs-variable language_">self</span>._forward(forward_input))
+    <span class="hljs-variable language_">self</span>._process_last_data(last_data)                     <span class="hljs-comment"># CPU 并行处理第 N-1 轮结果并回传 ZMQ！</span>
+    <span class="hljs-keyword">return</span> ongoing_data
+</code></pre>
+<div class="intuition-box"><p class="box-label">工程亮点：双 Stream Overlap 如何消除 GPU 空泡</p>
+<p>在 <code>normal_loop</code> 中，GPU 完成第 $N$ 轮计算后必须空闲等待 CPU 完成 <code>copy_done.synchronize()</code>、结束判定、ZMQ 发送以及第 $N+1$ 轮的组批；而在 <code>overlap_loop</code> 中，Scheduler 使用独立元数据流 <code>self.stream</code> 准备下一轮张量索引，在 <code>self.engine.stream</code> 异步发射第 $N$ 轮 GPU 算子后<strong>不等待其结束</strong>，立即在 CPU 上处理第 $N-1$ 轮的采样输出并发送 <code>DetokenizeMsg</code>。这使得 CPU 调度与 IPC 延迟几乎完全被 GPU 前向计算掩盖。</p>
+</div>
+<p>在 <code>_schedule_next_batch()</code> 中，mini-sglang 采用 <strong>Prefill 优先</strong>策略：先调用 <code>prefill_manager.schedule_next_batch(self.prefill_budget)</code> 结合显存容量、前缀命中与 token 预算（默认 <code>max_extend_tokens=8192</code>）尝试组 Prefill 批次；若无可执行 Prefill 请求，再调用 <code>decode_manager.schedule_next_batch()</code> 组织 Decode 批次。选出 <code>batch</code> 后，<code>_prepare_batch()</code> 依次完成 CUDA Graph Padding、分页 KV 分配、构建 <code>positions</code>/<code>input_mapping</code>/<code>write_mapping</code>/<code>out_loc</code> 以及 Attention Metadata 初始化。</p>
+<h4>站点 4：模型前向与采样双路径（<code>engine/engine.py</code> &amp; <code>engine/sample.py</code>）</h4>
+<p><code>_forward()</code> 通过零开销同进程函数调用驱动 <code>self.engine.forward_batch(batch, sample_args)</code>：</p>
+<ol>
+<li>根据 <code>input_mapping</code> 从 GPU 常驻的 <code>self.token_pool</code> 中索引本轮 <code>batch.input_ids</code>；</li>
+<li>进入 <code>with self.ctx.forward_batch(batch):</code>，若满足 CUDA Graph 条件则调用 <code>self.graph_runner.replay(batch)</code>，否则执行 <code>self.model.forward()</code> 得到词表维度的未归一化打分 <code>logits</code>（形状 <code>[batch_size, vocab_size]</code>）；</li>
+<li>为批次中每条请求调用 <code>req.complete_one()</code> 推进 <code>cached_len</code> 与 <code>device_len</code>；</li>
+<li>调用 <code>self.sampler.sample(logits[:batch.size], args)</code> 选出下一个 token，并写回 <code>self.token_pool[output_mapping]</code>（供下一轮 Decode 在 GPU 侧直接读取，无需回传再拷入！）；</li>
+<li>将结果以 <code>non_blocking=True</code> 异步拷回 CPU，并在 <code>self.stream</code> 上打点 <code>copy_done_event</code> 返回给 Scheduler。</li>
+</ol>
+<div class="formula-card"><p class="box-label">公式推导 · Logits 到采样概率分布</p>
+<p>模型 LM Head 输出的向量 $z = (z_1, z_2, \dots, z_V) \in \mathbb{R}^V$ 是未归一化的原始分数（Logits），并非概率分布。采样器分两条路径将其映射为下一个 token $y \in \{1, \dots, V\}$：</p>
+<ol>
+<li><strong>贪心路径（Greedy，$T \le 0$ 或 $\text{top\_k}=1$ 且 $\text{top\_p}=1.0$）</strong>：由于 $\exp(z_i / T)$ 严格单调递增，Softmax 不改变最大值下标，直接跳过 Softmax 计算：</li>
+</ol>
+<p>\[
+y = \arg\max_{1 \le i \le V} z_i
+\]</p>
+<ol start="2">
+<li><strong>温度随机采样路径（Stochastic Sampling）</strong>：先对 Logits 做温度缩放 $z_i / T$，再经数值稳定的 Softmax（减去最大值 $z_{\max} = \max_j z_j$ 防止指数溢出）转换为概率分布，最后结合 <code>top_k</code> / <code>top_p</code> 截断并按多项分布抽取：</li>
+</ol>
+<p>\[
+p_i = \frac{\exp\bigl((z_i - z_{\max}) / T\bigr)}{\sum_{j=1}^{V} \exp\bigl((z_j - z_{\max}) / T\bigr)}, \qquad y \sim \operatorname{Categorical}\!\bigl(\operatorname{Filter}_{\text{top-}k,\text{top-}p}(p)\bigr)
+\]</p>
+<p>温度 $T \to 0^+$ 时概率质量集中到最大分量（退化为 Greedy）；$T > 1$ 时分布趋于平坦、随机性增强。</p>
+</div>
+<figure class="book-figure"><img src="../assets/images/part2/2-2-logits%E4%B8%8E%E9%87%87%E6%A0%B7.png" alt="图 2.2 Logits 经 Greedy 直接取最大值，或经温度缩放 + Softmax 后按概率采样生成 Next Token" loading="lazy" /><figcaption>图 2.2 Logits 经 Greedy 直接取最大值，或经温度缩放 + Softmax 后按概率采样生成 Next Token</figcaption></figure>
+<p>在真实源码 <code>engine/sample.py</code> 中，<code>Sampler.prepare(batch)</code> 会检查整批请求是否全部满足 <code>is_greedy</code>：若是则令 <code>temperatures=None</code> 走 <code>torch.argmax(logits, dim=-1)</code>；若存在任意随机采样请求，则将各请求的温度（最小钳位至 <code>1e-6</code>）、<code>top_k</code>、<code>top_p</code> 拼成 GPU 向量，在 <code>sample_impl</code> 中调用 <code>flashinfer.sampling.softmax</code>（在 Hopper SM90+ 上开启 <code>enable_pdl=True</code>）及对应的 <code>top_k</code>/<code>top_p</code> 融合采样核函数。</p>
+<h4>站点 5：有状态增量反分词（<code>tokenizer/detokenize.py</code>）</h4>
+<p>流式返回时<strong>不能</strong>对每个新生成的 <code>next_token</code> 独立调用 <code>tokenizer.decode([next_token])</code> 后直接拼接。原因在于字节级 BPE（Byte-Level BPE）词表会将一个多字节 UTF-8 字符（如常见汉字占 3 字节、Emoji 占 4 字节）切分到多个相邻 token 中；单独解码不完整的字节片段会产生 Unicode 替换字符 �（<code>U+FFFD</code>），且词间空格（如 SentencePiece 的前导空格）也依赖上下文。</p>
+<p><code>DetokenizeManager</code> 为每个活跃 <code>uid</code> 维护一份 <code>DecodeStatus(decoded_ids, decoded_str, read_offset, surr_offset, sent_offset)</code>，通过<strong>滑动双窗口差分解码</strong>解决该问题：</p>
+<ul>
+<li>每次收到新 token（若非终结 EOS）追加至 <code>s.decoded_ids</code>；</li>
+<li>批量解码两个切片：<code>read_ids = decoded_ids[surr_offset:]</code>（含最新 token）与 <code>surr_ids = decoded_ids[surr_offset:read_offset]</code>（旧上下文），取差值 <code>new_text = read_str[len(surr_str):]</code>；</li>
+<li>若 <code>new_text</code> 非空且不以 <code>U+FFFD</code>（<code>&quot;\ufffd&quot;</code>）结尾，说明多字节字符已完整闭合，立即提交至 <code>s.decoded_str</code> 并前推 <code>surr_offset</code> / <code>read_offset</code>；</li>
+<li>若末尾出现 <code>U+FFFD</code>（字节尚不完整），调用 <code>find_printable_text(new_text)</code> 仅放出已确认安全的完整前缀（遇到换行符、CJK 字符或最后一个空格之前的部分），剩余残缺字节暂留缓冲区等待下一轮 token 拼合；</li>
+<li>最终仅返回增量切片 <code>output_str[s.sent_offset:]</code> 并更新 <code>s.sent_offset</code>；当 <code>msg.finished=True</code> 时立即 <code>del self.decode_map[msg.uid]</code> 释放状态内存。</li>
+</ul>
+<h4>站点 6：SSE 流式吐字与客户端中断清理（<code>Abort</code> 链路）</h4>
+<p>Detokenizer 将增量文本封装为 <code>UserReply(uid, incremental_output, finished)</code> 推回 API Server。<code>stream_chat_completions(uid)</code> 按 OpenAI SSE 规范组装 JSON chunk（首个 chunk 附带 <code>&quot;role&quot;: &quot;assistant&quot;</code>，后续携带 <code>&quot;content&quot;: ack.incremental_output</code>），以 <code>data: &lt;json&gt;\n\n</code> 格式实时刷出；收到 <code>ack.finished=True</code> 后发送 <code>&quot;finish_reason&quot;: &quot;stop&quot;</code> 与终结帧 <code>data: [DONE]\n\n</code>，并删除 <code>ack_map[uid]</code> 与 <code>event_map[uid]</code>。</p>
+<p>若用户在生成中途按下 <code>Ctrl+C</code> 或关闭浏览器连接，<strong>必须立即阻断无意义的 GPU 计算并回收显存</strong>。mini-sglang 的取消清理跨越全部四个进程：</p>
+<ol>
+<li><strong>API Server 检测断开</strong>：<code>stream_with_cancellation()</code> 每产出一个 chunk 均检查 <code>await request.is_disconnected()</code>，断开时主动抛出 <code>asyncio.CancelledError</code>，触发后台任务 <code>abort_user(uid)</code>——删除本地 <code>ack_map</code>/<code>event_map</code> 并向 Tokenizer 投递 <code>AbortMsg(uid)</code>；</li>
+<li><strong>Tokenizer 透传转换</strong>：<code>tokenize_worker</code> 捕获 <code>AbortMsg(uid)</code>，转为 <code>AbortBackendMsg(uid)</code> 发往 <code>zmq_backend_addr</code>；</li>
+<li><strong>Scheduler 精确回收</strong>：<code>_process_one_msg()</code> 依次在 <code>prefill_manager.abort_req(uid)</code> 和 <code>decode_manager.abort_req(uid)</code> 中查找并摘除目标 <code>Req</code>；一旦命中，立即调用 <code>_free_req_resources(req)</code>——向 <code>table_manager.free(req.table_idx)</code> 归还行槽位，并调用 <code>cache_manager.cache_req(req, finished=True)</code> 释放请求对物理 KV Cache 页的引用锁（允许后续被 LRU 驱逐或前缀复用）。</li>
+</ol>
+<details class="problem-details"><summary>点击展开端到端关键源码对照（6 个核心文件节选）</summary><div class="details-body"><p><strong>1. 进程拉起与就绪同步（<code>python/minisgl/server/launch.py</code>）</strong></p>
+<pre><code class="hljs language-python">mp.set_start_method(<span class="hljs-string">&quot;spawn&quot;</span>, force=<span class="hljs-literal">True</span>)
+ack_queue: mp.Queue[<span class="hljs-built_in">str</span>] = mp.Queue()
+
+<span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(world_size):
+    new_args = replace(server_args, tp_info=DistributedInfo(i, world_size))
+    mp.Process(target=_run_scheduler, args=(new_args, ack_queue),
+               daemon=<span class="hljs-literal">False</span>, name=<span class="hljs-string">f&quot;minisgl-TP<span class="hljs-subst">{i}</span>-scheduler&quot;</span>).start()
+
+mp.Process(target=tokenize_worker, kwargs={..., <span class="hljs-string">&quot;addr&quot;</span>: server_args.zmq_detokenizer_addr,
+           <span class="hljs-string">&quot;tokenizer_id&quot;</span>: num_tokenizers, <span class="hljs-string">&quot;ack_queue&quot;</span>: ack_queue},
+           daemon=<span class="hljs-literal">False</span>, name=<span class="hljs-string">&quot;minisgl-detokenizer-0&quot;</span>).start()
+
+<span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_tokenizers):
+    mp.Process(target=tokenize_worker, kwargs={..., <span class="hljs-string">&quot;addr&quot;</span>: server_args.zmq_tokenizer_addr,
+               <span class="hljs-string">&quot;tokenizer_id&quot;</span>: i, <span class="hljs-string">&quot;ack_queue&quot;</span>: ack_queue},
+               daemon=<span class="hljs-literal">False</span>, name=<span class="hljs-string">f&quot;minisgl-tokenizer-<span class="hljs-subst">{i}</span>&quot;</span>).start()
+
+<span class="hljs-comment"># 等待 1 (Rank0 Scheduler) + num_tokenizers + 1 (Detokenizer) 条就绪确认</span>
+<span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(num_tokenizers + <span class="hljs-number">2</span>):
+    logger.info(ack_queue.get())
+</code></pre>
+<p><strong>2. 前台发号、事件唤醒与断连取消（<code>python/minisgl/server/api_server.py</code>）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">FrontendManager</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">new_user</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>:
+        uid = <span class="hljs-variable language_">self</span>.uid_counter
+        <span class="hljs-variable language_">self</span>.uid_counter += <span class="hljs-number">1</span>
+        <span class="hljs-variable language_">self</span>.ack_map[uid] = []
+        <span class="hljs-variable language_">self</span>.event_map[uid] = asyncio.Event()
+        <span class="hljs-keyword">return</span> uid
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">listen</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">while</span> <span class="hljs-literal">True</span>:
+            msg = <span class="hljs-keyword">await</span> <span class="hljs-variable language_">self</span>.recv_tokenizer.get()
+            <span class="hljs-keyword">for</span> msg <span class="hljs-keyword">in</span> _unwrap_msg(msg):
+                <span class="hljs-keyword">if</span> msg.uid <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.ack_map:
+                    <span class="hljs-keyword">continue</span>
+                <span class="hljs-variable language_">self</span>.ack_map[msg.uid].append(msg)
+                <span class="hljs-variable language_">self</span>.event_map[msg.uid].<span class="hljs-built_in">set</span>()
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">stream_with_cancellation</span>(<span class="hljs-params">self, generator, request: Request, uid: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-keyword">try</span>:
+            <span class="hljs-keyword">async</span> <span class="hljs-keyword">for</span> chunk <span class="hljs-keyword">in</span> generator:
+                <span class="hljs-keyword">if</span> <span class="hljs-keyword">await</span> request.is_disconnected():
+                    <span class="hljs-keyword">raise</span> asyncio.CancelledError
+                <span class="hljs-keyword">yield</span> chunk
+        <span class="hljs-keyword">except</span> asyncio.CancelledError:
+            asyncio.create_task(<span class="hljs-variable language_">self</span>.abort_user(uid))
+            <span class="hljs-keyword">raise</span>
+</code></pre>
+<p><strong>3. 调度器结果后处理与资源释放（<code>python/minisgl/scheduler/scheduler.py</code>）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">_process_last_data</span>(<span class="hljs-params">self, last_data: ForwardData | <span class="hljs-literal">None</span></span>) -&gt; <span class="hljs-literal">None</span>:
+    <span class="hljs-keyword">if</span> last_data <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">return</span>
+    batch, (_, next_tokens_cpu, copy_done) = last_data[<span class="hljs-number">0</span>].batch, last_data[<span class="hljs-number">1</span>]
+    copy_done.synchronize()
+    reply: <span class="hljs-type">List</span>[DetokenizeMsg] = []
+    new_finished_reqs: <span class="hljs-type">Set</span>[Req] = <span class="hljs-built_in">set</span>()
+    <span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.cache_manager.lazy_free_region():
+        <span class="hljs-keyword">for</span> i, req <span class="hljs-keyword">in</span> <span class="hljs-built_in">enumerate</span>(batch.reqs):
+            <span class="hljs-keyword">if</span> <span class="hljs-built_in">isinstance</span>(req, ChunkedReq):
+                <span class="hljs-keyword">continue</span>
+            next_token = next_tokens_cpu[i]
+            req.append_host(next_token.unsqueeze(<span class="hljs-number">0</span>))
+            next_token = <span class="hljs-built_in">int</span>(next_token.item())
+            finished = <span class="hljs-keyword">not</span> req.can_decode
+            <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> req.sampling_params.ignore_eos:
+                finished |= next_token == <span class="hljs-variable language_">self</span>.eos_token_id
+            reply.append(DetokenizeMsg(uid=req.uid, next_token=next_token, finished=finished))
+
+            <span class="hljs-keyword">if</span> finished <span class="hljs-keyword">and</span> req <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.finished_reqs:
+                <span class="hljs-variable language_">self</span>.decode_manager.remove_req(req)
+                <span class="hljs-variable language_">self</span>._free_req_resources(req)
+                new_finished_reqs.add(req)
+            <span class="hljs-keyword">elif</span> batch.is_prefill:
+                <span class="hljs-variable language_">self</span>.cache_manager.cache_req(req, finished=<span class="hljs-literal">False</span>)
+
+    <span class="hljs-variable language_">self</span>.finished_reqs = new_finished_reqs
+    <span class="hljs-variable language_">self</span>.send_result(reply)
+</code></pre>
+<p><strong>4. Engine 前向、采样与异步事件打点（<code>python/minisgl/engine/engine.py</code>）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-keyword">def</span> <span class="hljs-title function_">forward_batch</span>(<span class="hljs-params">self, batch: Batch, args: BatchSamplingArgs</span>) -&gt; ForwardOutput:
+    <span class="hljs-keyword">assert</span> torch.cuda.current_stream() == <span class="hljs-variable language_">self</span>.stream
+    <span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.ctx.forward_batch(batch):
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.graph_runner.can_use_cuda_graph(batch):
+            logits = <span class="hljs-variable language_">self</span>.graph_runner.replay(batch)
+        <span class="hljs-keyword">else</span>:
+            logits = <span class="hljs-variable language_">self</span>.model.forward()
+
+    <span class="hljs-keyword">for</span> req <span class="hljs-keyword">in</span> batch.reqs:
+        req.complete_one()
+
+    next_tokens_gpu = <span class="hljs-variable language_">self</span>.sampler.sample(logits[: batch.size], args).to(torch.int32)
+    next_tokens_cpu = next_tokens_gpu.to(<span class="hljs-string">&quot;cpu&quot;</span>, non_blocking=<span class="hljs-literal">True</span>)
+    copy_done_event = torch.cuda.Event()
+    copy_done_event.record(<span class="hljs-variable language_">self</span>.stream)
+    <span class="hljs-keyword">return</span> ForwardOutput(next_tokens_gpu, next_tokens_cpu, copy_done_event)
+</code></pre>
+<p><strong>5. 有状态增量反分词（<code>python/minisgl/tokenizer/detokenize.py</code>）</strong></p>
+<pre><code class="hljs language-python">new_text = read_str[<span class="hljs-built_in">len</span>(surr_str) :]
+<span class="hljs-keyword">if</span> <span class="hljs-built_in">len</span>(new_text) &gt; <span class="hljs-number">0</span> <span class="hljs-keyword">and</span> <span class="hljs-keyword">not</span> new_text.endswith(<span class="hljs-string">&quot;\ufffd&quot;</span>):  <span class="hljs-comment"># U+FFFD 替换符</span>
+    output_str = s.decoded_str + new_text
+    s.decoded_str = output_str
+    s.surr_offset = s.read_offset
+    s.read_offset = <span class="hljs-built_in">len</span>(s.decoded_ids)
+<span class="hljs-keyword">else</span>:
+    new_text = find_printable_text(new_text)
+    output_str = s.decoded_str + new_text
+
+incremental_output = output_str[s.sent_offset :]
+s.sent_offset = <span class="hljs-built_in">len</span>(output_str)
+<span class="hljs-keyword">if</span> msg.finished:
+    <span class="hljs-keyword">del</span> <span class="hljs-variable language_">self</span>.decode_map[msg.uid]
+</code></pre>
+</div></details>
+<hr>
+<h2 id="05-从-mini-sglang-到生产级-sglang-的架构映射"><span class="step-badge">05</span> 从 mini-sglang 到生产级 SGLang 的架构映射</h2>
+<p>mini-sglang 刻意精简了工程复杂度，保留了与生产级 <strong>SGLang</strong> 高度一致的骨架设计。掌握本章的源码链路后，阅读 SGLang（<code>python/sglang/srt/</code>）时可以直接按以下对照表定位模块：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>链路站点</th>
+<th>mini-sglang (<code>python/minisgl/</code>)</th>
+<th>生产级 SGLang (<code>python/sglang/srt/</code>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>HTTP 前台与状态管理</strong></td>
+<td><code>server/api_server.py</code> (<code>FrontendManager</code>)</td>
+<td><code>entrypoints/http_server.py</code> + <code>managers/tokenizer_manager.py</code></td>
+</tr>
+<tr>
+<td><strong>分词与输入预处理</strong></td>
+<td><code>tokenizer/server.py</code> + <code>tokenize.py</code></td>
+<td><code>managers/tokenizer_manager.py</code>（默认与 HTTP 同进程；多 Tokenizer 模式经路由拆分）</td>
+</tr>
+<tr>
+<td><strong>调度主循环</strong></td>
+<td><code>scheduler/scheduler.py</code> (<code>normal_loop</code> / <code>overlap_loop</code>)</td>
+<td><code>managers/scheduler.py</code> (<code>event_loop_normal</code> / <code>event_loop_overlap</code>)</td>
+</tr>
+<tr>
+<td><strong>单卡执行引擎</strong></td>
+<td><code>engine/engine.py</code> (<code>Engine</code>)</td>
+<td><code>managers/tp_worker.py</code> (<code>TpModelWorker</code>) + <code>model_executor/model_runner.py</code></td>
+</tr>
+<tr>
+<td><strong>有状态反分词</strong></td>
+<td><code>tokenizer/detokenize.py</code> (<code>DetokenizeManager</code>)</td>
+<td><code>managers/detokenizer_manager.py</code> (<code>DetokenizerManager</code>)</td>
+</tr>
+<tr>
+<td><strong>多进程启动入口</strong></td>
+<td><code>server/launch.py</code></td>
+<td><code>entrypoints/engine.py</code> (<code>_launch_subprocesses</code>)</td>
+</tr>
+<tr>
+<td><strong>跨进程控制通信</strong></td>
+<td>ZeroMQ (<code>PUSH/PULL</code> + <code>PUB/SUB</code>, MsgPack)</td>
+<td>ZeroMQ (<code>PUSH/PULL</code> + <code>PUB/SUB</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="生产级-sglang-在此骨架上的关键扩展">生产级 SGLang 在此骨架上的关键扩展</h3>
+<p>在真实大规模集群部署中，SGLang 沿着相同的控制/数据分离思想扩展了五类生产能力（将在 Part III 逐一剖析）：</p>
+<ol>
+<li><strong>进程形态细化</strong>：常规单 Tokenizer 模式下，SGLang 将 <code>HTTP Server</code> 与 <code>TokenizerManager</code> 合并在同一进程减少一次 IPC 跳数，同时将 <code>Scheduler</code> 和 <code>DetokenizerManager</code> 拆入子进程；高并发长上下文场景下则启用多 Tokenizer 路由模式。</li>
+<li><strong>多模态与结构化输出管线</strong>：在 Tokenizer/Scheduler 侧接入视觉/音频编码管线与 FSM / XGrammar 约束采样（Constrained Decoding），通过零开销 Jump-Forward 加速 JSON/正则生成。</li>
+<li><strong>动态权重管理</strong>：支持运行时动态挂载多租户 LoRA 适配器（S-LoRA / Punica），以及面向 RLHF/强化学习训练后推理的在线权重热更新接口（<code>update_weights_from_tensor</code> / <code>distributed</code>）。</li>
+<li><strong>分层 KV 缓存（HiCache）</strong>：在 GPU HBM 之外扩展 Host DRAM 与 NVMe SSD 三级前缀缓存池，配合异步预取与写回，大幅扩展多轮对话与 Agent 场景的缓存容量。</li>
+<li><strong>集群级横向扩展与 PD 分离</strong>：引入 Data Parallel Attention（DP Attention）、Expert Parallelism（EP）、SGLang Router（前缀感知负载均衡）以及 Prefill / Decode 节点分离架构（通过 Mooncake / NIXL RDMA 引擎跨节点直传 KV Cache）。</li>
+</ol>
+<p class="takeaway"><strong>阅读 SGLang 源码的切入策略：</strong>面对生产仓库数十万行代码时，优先追踪一条普通纯文本流式请求（跳过 LoRA、多模态、量化与 DP 分支），顺着 <code>uid</code> / <code>rid</code> 和 ZMQ 消息类型走通 <code>http_server → tokenizer_manager → scheduler → model_runner → detokenizer_manager</code>，即可在半小时内建立全局代码地图。</p>
+<hr>
+<details class="problem-details"><summary>点击展开自测题与源码定位练习</summary><div class="details-body"><h3 id="概念与架构自测">概念与架构自测</h3>
+<ol>
+<li>为什么一段能够执行 <code>model(input_ids)</code> 的自回归循环代码还不能称为完整的推理引擎？推理引擎与模型本身各自承担哪些核心职责？</li>
+<li>在 <code>minisgl/core.py</code> 中，<code>Req.device_len</code>、<code>Req.cached_len</code> 与 <code>Req.extend_len</code> 三者有何数学关系？为什么区分“当前序列长度”与“已缓存长度”对 Prefill 和前缀复用至关重要？</li>
+<li>控制路径与数据路径分别传递哪些信息？为什么 Scheduler 与 Engine 放在同一个进程，而 Tokenizer / Detokenizer 拆到独立进程？</li>
+<li>在 <code>server/args.py</code> 中，当 <code>--num-tokenizer 0</code>（默认值）与 <code>--num-tokenizer 4</code> 时，进程数量与 ZMQ 地址拓扑有何变化？</li>
+<li>在 TP 多卡场景下，<code>scheduler/io.py</code> 为什么在 Rank 0 用 <code>ZmqPubQueue</code> 广播原始消息前，还要额外执行一次 <code>tp_cpu_group.broadcast</code> 传递消息数量？</li>
+<li>为什么 <code>DetokenizeManager</code> 不能对每个新生成的 token 单独调用 <code>tokenizer.decode</code> 再拼接？<code>surr_offset</code>、<code>read_offset</code> 和 <code>sent_offset</code> 分别记录什么边界？</li>
+</ol>
+<h3 id="源码实战定位练习">源码实战定位练习</h3>
+<ol>
+<li><strong>追踪 <code>uid</code> 全链路</strong>：在 <code>python/minisgl/</code> 中依次定位分配 <code>uid</code>、封装 <code>TokenizeMsg</code>、转换为 <code>UserMsg</code>、打包 <code>DetokenizeMsg</code> 以及回收 <code>UserReply</code> 的具体文件与函数名。</li>
+<li><strong>区分调度与执行</strong>：对照 <code>scheduler/scheduler.py</code> 中的 <code>_schedule_next_batch()</code> 与 <code>_forward()</code>，指出哪些代码负责“决定算谁”，哪些代码负责“驱动 GPU 前向”，并说明 <code>token_pool[output_mapping] = forward_output.next_tokens_gpu</code> 为下一轮 Decode 省去了哪次设备间拷贝。</li>
+<li><strong>验证断连清理（Abort）路径</strong>：在流式生成尚未结束时按 <code>Ctrl+C</code> 中断 <code>curl</code>，顺着 <code>api_server.py → tokenizer/server.py → scheduler/scheduler.py</code> 找到 <code>AbortMsg</code> 转 <code>AbortBackendMsg</code> 以及最终释放 <code>table_idx</code> 与 KV Cache 句柄的完整调用栈。</li>
+<li><strong>定位停止条件与 SSE 终结帧</strong>：找到判定 <code>max_tokens</code> 与 <code>eos_token_id</code>（含 <code>ignore_eos</code> 开关）的代码位置，以及前台将 <code>finished=True</code> 转为 <code>data: [DONE]</code> 的实现行。</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../p1-gpu-ds-bench/"><span class="pager-dir">← 上一章 (Part 1.2)</span><span class="pager-title">GPU、数据结构与压测</span></a>
+        <a class="pager-card next" href="../p2-forward-kv/"><span class="pager-dir">下一章 (Part 2.2) →</span><span class="pager-title">前向生成与 KV Cache</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#01-从模型调用到推理引擎">01 从模型调用到推理引擎</a></li><li class="toc-h3"><a href="#11-最小自回归循环的系统短板">1.1 最小自回归循环的系统短板</a></li><li class="toc-h3"><a href="#12-推理引擎的四项核心职责">1.2 推理引擎的四项核心职责</a></li><li class="toc-h3"><a href="#13-part-ii-的问题驱动演进路线">1.3 Part II 的问题驱动演进路线</a></li><li class="toc-h2"><a href="#02-逻辑分层数据流与核心对象模型">02 逻辑分层、数据流与核心对象模型</a></li><li class="toc-h3"><a href="#21-逻辑职责分层-vs-运行时进程视图">2.1 逻辑职责分层 vs 运行时进程视图</a></li><li class="toc-h3"><a href="#22-控制路径数据路径与请求状态机">2.2 控制路径、数据路径与请求状态机</a></li><li class="toc-h3"><a href="#23-源码目录地图与按问题定位索引">2.3 源码目录地图与按问题定位索引</a></li><li class="toc-h3"><a href="#24-核心共享对象深度剖析corepy">2.4 核心共享对象深度剖析：core.py</a></li><li class="toc-h2"><a href="#03-多进程隔离与-zmq-ipc-通信拓扑">03 多进程隔离与 ZMQ IPC 通信拓扑</a></li><li class="toc-h3"><a href="#31-为什么必须拆分为多进程">3.1 为什么必须拆分为多进程？</a></li><li class="toc-h3"><a href="#32-启动编排与进程就绪同步serverlaunchpy">3.2 启动编排与进程就绪同步（server/launch.py）</a></li><li class="toc-h3"><a href="#33-zmq-ipc-通道拓扑与自定义-msgpack-协议">3.3 ZMQ IPC 通道拓扑与自定义 MsgPack 协议</a></li><li class="toc-h2"><a href="#04-一个请求的完整旅程端到端链路与源码走读">04 一个请求的完整旅程：端到端链路与源码走读</a></li><li class="toc-h3"><a href="#41-动手启动与观察运行进程">4.1 动手启动与观察运行进程</a></li><li class="toc-h3"><a href="#42-逐站源码解剖六大核心站点">4.2 逐站源码解剖（六大核心站点）</a></li><li class="toc-h2"><a href="#05-从-mini-sglang-到生产级-sglang-的架构映射">05 从 mini-sglang 到生产级 SGLang 的架构映射</a></li><li class="toc-h3"><a href="#生产级-sglang-在此骨架上的关键扩展">生产级 SGLang 在此骨架上的关键扩展</a></li><li class="toc-h3"><a href="#概念与架构自测">概念与架构自测</a></li><li class="toc-h3"><a href="#源码实战定位练习">源码实战定位练习</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

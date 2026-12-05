@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>模型前向、采样生成与 KV Cache 优化 · Zero-to-SGLang 交互精学版</title>
+  <meta name="description" content="Qwen3/Llama 前向实现、采样器与 KV Pool 源码剖析" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Zero-to-SGLang<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">mini-sglang ↗</a>
+      <a class="icon-btn" href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">原课程 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/zero-to-sglang-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">起步与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>课程总览与快速起步</span></a>
+<a class="nav-link" href="../p1-llm-inference/"><span class="nav-part">P1.1</span><span>LLM 与推理本质</span></a>
+<a class="nav-link" href="../p1-gpu-ds-bench/"><span class="nav-part">P1.2</span><span>GPU、数据结构与压测</span></a>
+<div class="sidebar-group-title">手写 mini-sglang</div>
+<a class="nav-link" href="../p2-architecture/"><span class="nav-part">P2.1</span><span>mini-sglang 架构与请求流</span></a>
+<a class="nav-link active" href="../p2-forward-kv/"><span class="nav-part">P2.2</span><span>前向生成与 KV Cache</span></a>
+<a class="nav-link" href="../p2-http-batching/"><span class="nav-part">P2.3</span><span>并发服务与连续批处理</span></a>
+<a class="nav-link" href="../p2-paged-kv/"><span class="nav-part">P2.4</span><span>Paged KV 与显存管理</span></a>
+<a class="nav-link" href="../p2-radix-attention/"><span class="nav-part">P2.5</span><span>RadixAttention 前缀缓存</span></a>
+<a class="nav-link" href="../p2-tp-speculative/"><span class="nav-part">P2.6</span><span>张量并行与投机解码</span></a>
+<div class="sidebar-group-title">生产级 SGLang</div>
+<a class="nav-link" href="../p3-attn-quant/"><span class="nav-part">P3.1</span><span>注意力后端与低精度量化</span></a>
+<a class="nav-link" href="../p3-hicache-scale/"><span class="nav-part">P3.2</span><span>分层缓存与横向扩展</span></a>
+<a class="nav-link" href="../p3-pd-disagg/"><span class="nav-part">P3.3</span><span>Prefill/Decode 分离</span></a>
+<div class="sidebar-group-title">部署与工程实践</div>
+<a class="nav-link" href="../p4-deploy-profile/"><span class="nav-part">P4</span><span>部署、Profiling 与 PR</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 2.2 · Zero-to-SGLang 交互精学版</div>
+        <h1 class="chapter-title">模型前向、采样生成与 KV Cache 优化</h1>
+        <p class="chapter-subtitle">Qwen3/Llama 前向实现、采样器与 KV Pool 源码剖析</p>
+        <div class="chapter-meta">
+          <span>参考：<a href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">datawhalechina/zero-to-sglang</a> &amp; <a href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">sgl-project/mini-sglang</a></span>
+        </div>
+      </header>
+      <article class="prose"><div class="guide-hero-grid">
+<div class="guide-card accent-blue"><div class="guide-card-title">01 · 全局 Context 与 Qwen3 前向链路</div>
+    从 `input_ids` 查表到 `RMSNormFused` 延迟残差、`QK-Norm + RoPE + GQA`、`SwiGLU` 门控 MLP，再到 `ParallelLMHead` 末位切片，打通 `[N, C]` 打包布局的完整前向。</div>
+<div class="guide-card accent-green"><div class="guide-card-title">02 · Logits 采样与自回归引擎</div>
+    剖析 Greedy / Temperature / Top-k / Top-p 的数学行为，对应 `Sampler` 的 FlashInfer 核函数与 `Engine.forward_batch` 异步回传流水线。</div>
+<div class="guide-card accent-amber"><div class="guide-card-title">03 · 从 $O(n^2)/O(n^3)$ 到 $O(n)$</div>
+    量化无 KV Cache 时历史 K/V 重复投影与注意力重算的精确复杂度，厘清 Prefill 计算受限与 Decode 带宽受限的底层成因。</div>
+<div class="guide-card accent-red"><div class="guide-card-title">04 · MHAKVCache 与 Warp 级写核</div>
+    拆解 6D 物理显存池、`page_table` 与 `out_loc` 映射、`store.cu` 128-bit 向量化写核，以及 `NaivePrefixCache` 到前缀复用的架构解耦。</div>
+</div>
+<p>前面我们已经看清了 <code>mini-sglang</code> 的多进程架构与请求流转路径。本章下潜到 GPU 执行引擎内部，完整打通两条核心链路：<strong>单步前向传播 + 采样生成（Forward &amp; Sampling）</strong>，以及让长序列自回归成为可能的 <strong>KV Cache 物理池、地址映射与读写核函数</strong>。</p>
+<p>所有源码剖析均直接对应 <code>upstream-minisgl/python/minisgl/</code> 的真实实现，并标注与生产级 SGLang 的架构对照。</p>
+<hr>
+<h2 id="01-token-到-logits完整-forward-pass-数据流"><span class="step-badge">01</span> Token 到 Logits：完整 Forward Pass 数据流</h2>
+<p>大模型单步前向传播（Forward Pass）的本质是一个<strong>无状态函数</strong>：输入一段 token ID 序列（以及当前步的 KV 缓存与元信息），经过 Embedding、多层 Transformer Block、Final Norm 与 LM Head，输出预测下一个 token 的未归一化分数 <code>logits</code>。</p>
+<h3 id="11-tokenizeembedding-与张量布局差异">1.1 Tokenize、Embedding 与张量布局差异</h3>
+<p>文本首先由 Tokenizer（常见算法包括 BPE、WordPiece、SentencePiece）切分为子词单元并映射为整数 ID 序列。Tokenizer 只做查表式符号映射，不参与神经网络计算。进入 GPU 后，Embedding 层以形状为 <code>[vocab_size, hidden_size]</code> 的可学习矩阵按行索引，将整数 ID 转化为静态初始表示。</p>
+<figure class="book-figure"><img src="../assets/images/part2/3-1-tokenize%E4%B8%8Eembedding.png" alt="图 3-1：Tokenize 与 Embedding 将原始文本依次映射为离散 Token ID 与连续初始向量" loading="lazy" /><figcaption>图 3-1：Tokenize 与 Embedding 将原始文本依次映射为离散 Token ID 与连续初始向量</figcaption></figure>
+<p>在阅读推理框架源码时，必须先区分<strong>教学规则布局</strong>与<strong>引擎打包布局（Ragged / Flattened Packing）</strong>：</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>概念教学布局：<code>[B, T, C]</code></h4>
+    规则三维张量，$B$ 为 batch size，$T$ 为序列长度，$C$ 为 `hidden_size`。适合推导矩阵维度与因果掩码，但在多请求变长场景下需要大量 padding，浪费算力与显存。</div>
+<div class="compare-card"><h4>mini-sglang 实际布局：<code>[N, C]</code></h4>
+    将当前 batch 中所有请求本轮待计算的 token 展平拼成一维 `input_ids`，总长度 $N = \sum_i \text{extend\_len}_i$，零 padding。请求边界由 Attention 元数据 `cu_seqlens_q / cu_seqlens_k` 界定。</div>
+</div>
+<h3 id="12-位置编码rope与注意力机制gqa-qk-norm-causal-mask">1.2 位置编码（RoPE）与注意力机制（GQA + QK-Norm + Causal Mask）</h3>
+<p>Embedding 查表本身对顺序不敏感，<code>&quot;猫追狗&quot;</code> 与 <code>&quot;狗追猫&quot;</code> 查出的向量集合完全相同。现代 LLM 主流采用 <strong>RoPE（Rotary Position Embedding，旋转位置编码）</strong>：不在输入端相加绝对位置向量，而是在每层 Attention 中对投影后的 $Q$ 和 $K$ 按 token 绝对位置 $m$ 做二维子空间正交旋转，使得内积 $q_m^\top k_n$ 自然只依赖相对位置差 $m - n$。<strong>$V$ 向量不做 RoPE 旋转</strong>。</p>
+<p>每个 token 独立完成 Embedding 后，Attention 是第一个让 token 之间交换信息的算子：</p>
+<ol>
+<li><strong>Q/K/V 线性投影</strong>：将隐藏状态 $x \in \mathbb{R}^{N \times C}$ 投影到 Query、Key、Value 三个子空间。工程实现中通常把 $W_Q, W_K, W_V$ 拼接为单个矩阵乘 <code>qkv_proj</code>（<code>LinearQKVMerged</code>），减少 kernel 启动次数并提升 GEMM 利用率。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/part2/3-2-QKV%E6%8A%95%E5%BD%B1.png" alt="图 3-2：输入隐藏状态经 Q/K/V 线性投影进入三个语义子空间" loading="lazy" /><figcaption>图 3-2：输入隐藏状态经 Q/K/V 线性投影进入三个语义子空间</figcaption></figure>
+<ol start="2">
+<li><strong>多头拆分与 GQA（Grouped-Query Attention）</strong>：将投影输出重排为多头视图。标准 MHA 中 $H_q = H_{kv}$；现代 LLM（如 Llama 3、Qwen3）广泛采用 GQA，令多个 Query 头（每组 $G = H_q / H_{kv}$ 个）共享同一组 Key/Value 头，直接将 KV Cache 显存与 Decode 带宽开销压缩 $G$ 倍。注意 <code>head_dim</code>（$D$）在 Qwen3 等架构中是独立配置，不能默认 $C = H_q \cdot D$。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/part2/3-3-%E5%A4%9A%E5%A4%B4%E6%8B%86%E5%88%86.png" alt="图 3-3：Q/K/V 沿特征维切分为多个独立注意力头" loading="lazy" /><figcaption>图 3-3：Q/K/V 沿特征维切分为多个独立注意力头</figcaption></figure>
+<ol start="3">
+<li><strong>QK-Norm（Qwen3 特性）与注意力计算</strong>：在应用 RoPE 之前，Qwen3 对每个头的 $Q$ 和 $K$ 分别做头内 RMSNorm（<code>has_qk_norm=True</code>），抑制深层训练与长上下文中的注意力 logits 爆炸。随后计算缩放点积注意力：</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/part2/3-4-%E5%A4%9A%E5%A4%B4%E6%B3%A8%E6%84%8F%E5%8A%9B%E8%AE%A1%E7%AE%97.png" alt="图 3-4：多头注意力并行计算缩放点积并拼接输出" loading="lazy" /><figcaption>图 3-4：多头注意力并行计算缩放点积并拼接输出</figcaption></figure>
+<ol start="4">
+<li><strong>Causal Mask（因果掩码）</strong>：将上三角（$j > i$ 的未来位置）注意力分数置为 $-\infty$，经 Softmax 后权重归零，从数学上保证第 $t$ 个 token 仅能依赖 $1 \dots t$ 的历史信息，绝不泄漏未来。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/part2/3-5-CausalMask.png" alt="图 3-5：Causal Mask 屏蔽未来位置，保证自回归因果性" loading="lazy" /><figcaption>图 3-5：Causal Mask 屏蔽未来位置，保证自回归因果性</figcaption></figure>
+<div class="formula-card"><p class="box-label">公式推导 · GQA 缩放点积注意力与 RoPE 相对位置性质</p>
+<p>记第 $h$ 个 Query 头对应 KV 组索引 $g = \lfloor h / G \rfloor$（其中 $G = H_q / H_{kv}$），经头内 RMSNorm 与位置旋转 $\mathbf{R}_{\Theta, m}$ 后得到 $\tilde{q}_{m, h} = \mathbf{R}_{\Theta, m} q_{m, h}$ 与 $\tilde{k}_{n, g} = \mathbf{R}_{\Theta, n} k_{n, g}$。利用旋转矩阵的正交性 $\mathbf{R}_{\Theta, m}^\top \mathbf{R}_{\Theta, n} = \mathbf{R}_{\Theta, n-m}$：</p>
+<p>\[
+\tilde{q}_{m,h}^\top \tilde{k}_{n,g} = q_{m,h}^\top \mathbf{R}_{\Theta, m}^\top \mathbf{R}_{\Theta, n} k_{n,g} = q_{m,h}^\top \mathbf{R}_{\Theta, n-m} k_{n,g}
+\]</p>
+<p>加上下三角因果掩码 $M_{m,n} = 0\ (n \le m),\ -\infty\ (n > m)$ 后，单头注意力输出为：</p>
+<p>\[
+\text{Attn}(Q, K, V)_{m, h} = \sum_{n=1}^{m} \operatorname{softmax}_n\!\left(\frac{\tilde{q}_{m,h}^\top \tilde{k}_{n,g}}{\sqrt{D}} + M_{m,n}\right) v_{n, g}
+\]</p>
+</div>
+<h3 id="13-transformer-blockpre-norm残差与门控-mlpswiglu">1.3 Transformer Block：Pre-Norm、残差与门控 MLP（SwiGLU）</h3>
+<p>单个 Decoder Layer 由<strong>跨 token 通信的 Self-Attention</strong> 与<strong>单 token 独立变换的 MLP/FFN</strong> 串联组成，现代 LLM 普遍采用 <strong>Pre-Norm</strong> 结构（Norm 置于子层之前，深层梯度流更稳定）：</p>
+<figure class="book-figure"><img src="../assets/images/part2/3-6-TransformerBlock%E7%BB%93%E6%9E%84.png" alt="图 3-6：Pre-Norm Transformer Block 完整数据流（RMSNorm + Attention + Residual + RMSNorm + MLP + Residual）" loading="lazy" /><figcaption>图 3-6：Pre-Norm Transformer Block 完整数据流（RMSNorm + Attention + Residual + RMSNorm + MLP + Residual）</figcaption></figure>
+<ul>
+<li><strong>RMSNorm（Root Mean Square Layer Normalization）</strong>：省去 LayerNorm 的均值中心化步骤，仅按均方根缩放，计算更轻且减少一次归约访存：</li>
+</ul>
+<p>\[
+\operatorname{RMSNorm}(x) = \frac{x}{\sqrt{\frac{1}{C}\sum_{i=1}^{C} x_i^2 + \varepsilon}} \odot \gamma
+\]</p>
+<ul>
+<li><strong>SwiGLU 门控 MLP</strong>：将输入同时投影为 <code>gate</code> 与 <code>up</code> 两路（工程上合并为单次矩阵乘 <code>gate_up_proj</code>），通过 SiLU 激活门控逐元素相乘后再经 <code>down_proj</code> 投回 $C$ 维：</li>
+</ul>
+<p>\[
+\operatorname{SwiGLU}(x) = \left(\operatorname{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}})\right) W_{\text{down}}, \quad \operatorname{SiLU}(z) = z \cdot \sigma(z)
+\]</p>
+<p>堆叠 $L$ 层 Block 后，经最终 <code>Final RMSNorm</code> 输出高度上下文化的隐藏状态 $h^{(L)} \in \mathbb{R}^{N \times C}$。</p>
+<h3 id="14-lm-head-与-logits">1.4 LM Head 与 Logits</h3>
+<p><code>LM Head</code> 是模型顶部的线性投影层（$W_{\text{lm}} \in \mathbb{R}^{V \times C}$，部分模型如 Qwen3-0.6B/1.7B 开启 <code>tie_word_embeddings=True</code> 与 Embedding 共享权重），将隐藏状态映射到词表空间得到 <strong>logits</strong>：</p>
+<figure class="book-figure"><img src="../assets/images/part2/3-7-LMHead%E4%B8%8ELogits.png" alt="图 3-7：LM Head 将最后一层隐藏状态线性映射到词表维度，输出未归一化分数 Logits" loading="lazy" /><figcaption>图 3-7：LM Head 将最后一层隐藏状态线性映射到词表维度，输出未归一化分数 Logits</figcaption></figure>
+<ul>
+<li><strong>Logits 不是概率</strong>：它是未经归一化的原始实数打分，可正可负，各分量之和不为 1。</li>
+<li><strong>训练 vs 推理的投影裁剪</strong>：训练时需要对全部 $T$ 个位置的 logits 计算交叉熵损失；推理时仅需<strong>每条请求的最后一个位置</strong>来预测下一个 token，其余位置的词表投影在 Prefill 阶段可以直接跳过（极大节省 $[N, C] \times [C, V]$ 的大矩阵乘开销，其中 $V$ 常高达 $151{,}936$）。</li>
+</ul>
+<h3 id="15-现代-llm-核心结构演进速查">1.5 现代 LLM 核心结构演进速查</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>模块</th>
+<th>原始 Transformer</th>
+<th>现代 SOTA 变体（Qwen3 / Llama 3 / DeepSeek）</th>
+<th>推理工程收益</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>FFN / MLP</strong></td>
+<td>稠密双层 ReLU MLP</td>
+<td><strong>SwiGLU / MoE（Mixture of Experts）</strong></td>
+<td>SwiGLU 提升表达力；MoE 按 token 路由 Top-k 专家，解耦总参数量与单步激活 FLOPs</td>
+</tr>
+<tr>
+<td><strong>Attention</strong></td>
+<td>MHA（$H_q = H_{kv}$）</td>
+<td><strong>GQA / MQA / MLA</strong></td>
+<td>减少 KV 头数或压缩低秩潜变量，大幅压低 KV Cache 显存与 Decode 带宽瓶颈</td>
+</tr>
+<tr>
+<td><strong>归一化</strong></td>
+<td>LayerNorm</td>
+<td><strong>RMSNorm + Fused Residual Add</strong></td>
+<td>去掉均值减法，与残差加法融合为单次 kernel，减少 HBM 读写</td>
+</tr>
+<tr>
+<td><strong>Norm 位置</strong></td>
+<td>Post-Norm</td>
+<td><strong>Pre-Norm</strong></td>
+<td>恒等残差主路贯穿深层，避免深层激活发散</td>
+</tr>
+<tr>
+<td><strong>位置编码</strong></td>
+<td>绝对正弦 / 可学习位置</td>
+<td><strong>RoPE（含 Llama3 / YaRN 外推）</strong></td>
+<td>内积天然携带相对位置，支持长上下文频域缩放</td>
+</tr>
+<tr>
+<td><strong>注意力核函数</strong></td>
+<td>显式物化 $T \times T$ 矩阵</td>
+<td><strong>FlashAttention / FlashInfer</strong></td>
+<td>分块在 SRAM 内完成在线 Softmax，消除 $O(T^2)$ HBM 中间读写</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="02-mini-sglang-前向源码剖析global-context-与-qwen3-实现"><span class="step-badge">02</span> mini-sglang 前向源码剖析：Global Context 与 Qwen3 实现</h2>
+<p>在 <code>mini-sglang</code> 中，模型前向代码极其精炼。所有与当前步相关的调度状态都不通过层层函数参数透传，而是托管在<strong>全局运行时上下文 <code>Context</code></strong> 中。</p>
+<h3 id="21-全局元数据上下文-context-与核心数据结构">2.1 全局元数据上下文 <code>Context</code> 与核心数据结构</h3>
+<p>打开 <code>python/minisgl/core.py</code>，引擎进程持有唯一全局单例 <code>_GLOBAL_CTX</code>（由 <code>Engine.__init__</code> 调用 <code>set_global_ctx</code> 注册）：</p>
+<ul>
+<li><strong><code>Context</code></strong>：聚合跨层共享的运行时基础设施——<code>page_size</code>、全局 <code>page_table</code>、<code>kv_cache</code>（物理 KV 池）、<code>attn_backend</code>、<code>moe_backend</code>，以及当前活跃的 <code>_batch</code>。</li>
+<li><strong><code>with self.ctx.forward_batch(batch):</code></strong>：上下文管理器在进入前绑定 <code>self._batch = batch</code>，退出时在 <code>finally</code> 中安全清空并禁止嵌套调用。模型任何子层（如 <code>AttentionLayer</code>、<code>ParallelLMHead</code>、<code>Qwen3ForCausalLM</code>）只需调用 <code>get_global_ctx()</code> 即可零开销读取当前 batch 的 <code>input_ids</code>、<code>positions</code>、<code>out_loc</code> 与 <code>attn_metadata</code>。</li>
+</ul>
+<div class="intuition-box"><p class="box-label">核心机制 · 为什么推理引擎都使用全局 Context / ForwardBatch？</p>
+<p>一个 64 层的 Transformer 涉及 Embedding、每层 RoPE、每层 KV Cache 写入、Attention 后端调度以及 LM Head 末位切片。如果将 <code>positions</code>、<code>out_loc</code>、<code>page_table</code>、<code>attn_metadata</code> 作为显式参数沿 <code>model -&gt; layer -&gt; attn -&gt; backend</code> 逐层透传，不仅函数签名臃肿，而且在接入 CUDA Graph 捕获（要求固定张量缓冲区地址）和不同模型架构（Llama / Qwen3 / MoE）时会造成严重的接口耦合。</p>
+<ul>
+<li><strong>mini-sglang</strong>：通过进程级 <code>get_global_ctx().batch</code> 隐式传递当前步张量视图。</li>
+<li><strong>生产级 SGLang</strong>：将本步所有元数据封装为 <code>ForwardBatch</code> 对象（包含 <code>forward_mode</code>、<code>out_cache_loc</code>、<code>req_pool_indices</code>、<code>token_to_kv_pool</code>、<code>attn_backend</code>），显式传入 <code>model.forward(input_ids, positions, forward_batch)</code>，便于多流或更复杂的流水线并发控制。</li>
+</ul>
+</div>
+<h3 id="22-qwen3forcausallm-qwen3decoderlayer-融合残差链路">2.2 <code>Qwen3ForCausalLM</code> → <code>Qwen3DecoderLayer</code> → 融合残差链路</h3>
+<p>以下是 <code>python/minisgl/models/qwen3.py</code> 的核心前向调用链：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/models/qwen3.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Qwen3ForCausalLM</span>(<span class="hljs-title class_ inherited__">BaseLLMModel</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self</span>) -&gt; torch.Tensor:
+        output = <span class="hljs-variable language_">self</span>.model.forward(get_global_ctx().batch.input_ids)
+        logits = <span class="hljs-variable language_">self</span>.lm_head.forward(output)
+        <span class="hljs-keyword">return</span> logits
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Qwen3Model</span>(<span class="hljs-title class_ inherited__">BaseOP</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, input_ids: torch.Tensor</span>) -&gt; torch.Tensor:
+        x = <span class="hljs-variable language_">self</span>.embed_tokens.forward(input_ids)
+        residual: torch.Tensor | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+        <span class="hljs-keyword">for</span> layer <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.layers.op_list:
+            x, residual = layer.forward(x, residual)
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.norm.forward(x, residual)[<span class="hljs-number">0</span>]
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Qwen3DecoderLayer</span>(<span class="hljs-title class_ inherited__">BaseOP</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">
+        self, x: torch.Tensor, residual: torch.Tensor | <span class="hljs-literal">None</span> = <span class="hljs-literal">None</span>
+    </span>) -&gt; <span class="hljs-type">Tuple</span>[torch.Tensor, torch.Tensor]:
+        x, residual = <span class="hljs-variable language_">self</span>.input_layernorm.forward(x, residual)
+        x = <span class="hljs-variable language_">self</span>.self_attn.forward(x)
+        x, residual = <span class="hljs-variable language_">self</span>.post_attention_layernorm.forward(x, residual)
+        x = <span class="hljs-variable language_">self</span>.mlp.forward(x)
+        <span class="hljs-keyword">return</span> x, residual
+</code></pre>
+<p><strong>关键工程细节：<code>RMSNormFused</code> 的延迟残差融合（Delayed Fused Add-RMSNorm）</strong>。
+注意到 <code>Qwen3DecoderLayer.forward</code> 中没有任何显式的 <code>x = x + attn_out</code> 或 <code>x = x + mlp_out</code>。原因在于 <code>layers/norm.py</code> 中的 <code>RMSNormFused</code> 将<strong>上一子层的残差加法</strong>与<strong>下一子层的 RMSNorm</strong> 融合成了单次 FlashInfer CUDA kernel（<code>fused_add_rmsnorm</code>）：</p>
+<ol>
+<li><strong>第 0 层 <code>input_layernorm</code></strong>：此时 <code>residual is None</code>，直接执行 <code>rmsnorm(x)</code>，并把原始未归一化的 <code>x</code> 作为 <code>residual</code> 返回；</li>
+<li><strong>第 0 层 <code>post_attention_layernorm</code></strong>：输入 <code>x = attn_out</code>，<code>residual = x_in</code>。<code>fused_add_rmsnorm(x, residual, weight, eps)</code> 原地完成两件事：<code>residual += x</code>（更新残差主路）以及 <code>x = rmsnorm(residual)</code>（归一化后送入 MLP）；</li>
+<li><strong>跨层接力</strong>：第 $l$ 层 <code>mlp</code> 的输出 <code>x</code> 不立刻加到 <code>residual</code>，而是直接返回给第 $l+1$ 层的 <code>input_layernorm</code> 融合相加；</li>
+<li><strong>最终封口</strong>：第 $L-1$ 层 MLP 输出的最后一次残差加法，由 <code>Qwen3Model</code> 末尾的 <code>self.norm.forward(x, residual)[0]</code> 统一完成。</li>
+</ol>
+<p>这种写法在数学上严格等价于 $h = x + \operatorname{Attn}(\operatorname{RMSNorm}(x)),\ y = h + \operatorname{MLP}(\operatorname{RMSNorm}(h))$，但每层减少 2 次独立的逐元素张量读写 kernel，在 Decode 带宽受限阶段收益显著。</p>
+<h3 id="23-逐模块拆解ropeattentionlayergatedmlp-与-parallellmhead">2.3 逐模块拆解：RoPE、AttentionLayer、GatedMLP 与 ParallelLMHead</h3>
+<details class="problem-details"><summary>点击展开完整源码走读：AttentionLayer / RotaryEmbedding / GatedMLP / ParallelLMHead</summary><div class="details-body"><p><strong>1. <code>RopeAttn</code> 与 <code>AttentionLayer</code>（<code>models/utils.py</code> &amp; <code>layers/attention.py</code>）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/models/utils.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">RopeAttn</span>(<span class="hljs-title class_ inherited__">BaseOP</span>):
+<span class="hljs-meta">    @nvtx_annotate(<span class="hljs-params"><span class="hljs-string">&quot;MHA&quot;</span></span>)</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, x: torch.Tensor</span>) -&gt; torch.Tensor:
+        qkv = <span class="hljs-variable language_">self</span>.qkv_proj.forward(x)
+        <span class="hljs-keyword">del</span> x  <span class="hljs-comment"># 立即释放中间激活显存，降低长 Prefill 峰值显存</span>
+        o = <span class="hljs-variable language_">self</span>.attn.forward(qkv)
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.o_proj.forward(o)
+
+<span class="hljs-comment"># python/minisgl/layers/attention.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">AttentionLayer</span>(<span class="hljs-title class_ inherited__">StateLessOP</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, qkv: torch.Tensor</span>) -&gt; torch.Tensor:
+        ctx = get_global_ctx()
+        q, k, v = qkv.split([<span class="hljs-variable language_">self</span>.qo_attn_dim, <span class="hljs-variable language_">self</span>.kv_attn_dim, <span class="hljs-variable language_">self</span>.kv_attn_dim], dim=-<span class="hljs-number">1</span>)
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.q_norm <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+            <span class="hljs-variable language_">self</span>.q_norm.forward_inplace(q.view(-<span class="hljs-number">1</span>, <span class="hljs-variable language_">self</span>.num_qo_heads, <span class="hljs-variable language_">self</span>.head_dim))
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.k_norm <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+            <span class="hljs-variable language_">self</span>.k_norm.forward_inplace(k.view(-<span class="hljs-number">1</span>, <span class="hljs-variable language_">self</span>.num_kv_heads, <span class="hljs-variable language_">self</span>.head_dim))
+        q, k = <span class="hljs-variable language_">self</span>.rotary.forward(ctx.batch.positions, q, k)
+        q = q.view(-<span class="hljs-number">1</span>, <span class="hljs-variable language_">self</span>.num_qo_heads, <span class="hljs-variable language_">self</span>.head_dim)
+        o = ctx.attn_backend.forward(q, k, v, <span class="hljs-variable language_">self</span>.layer_id, ctx.batch)
+        <span class="hljs-keyword">return</span> o.view(-<span class="hljs-number">1</span>, <span class="hljs-variable language_">self</span>.qo_attn_dim)
+</code></pre>
+<ul>
+<li><code>qkv.split(...)</code> 零拷贝切分出本地 TP rank 对应的 <code>q / k / v</code>。</li>
+<li>Qwen3 开启 <code>has_qk_norm=True</code>，调用 <code>RMSNorm.forward_inplace</code> 对每个 head 的最后一维原地归一化。</li>
+<li><code>self.rotary.forward(ctx.batch.positions, q, k)</code> 底层调用 FlashInfer <code>apply_rope_with_cos_sin_cache_inplace</code>，利用预计算并缓存在 GPU 上的 <code>_cos_sin_cache</code>（支持 <code>default</code> / <code>llama3</code> / <code>yarn</code> 频域缩放），<strong>按 <code>ctx.batch.positions</code> 原地旋转 <code>q</code> 和 <code>k</code></strong>。注意 <code>get_rope</code> 使用 <code>@functools.cache</code> 全局复用同一份 <code>_cos_sin_cache</code>，且因 <code>meta</code> 设备无法预计算三角函数，在 <code>Engine.__init__</code> 必须先调用 <code>set_rope_device(self.device)</code>。</li>
+<li>随后将旋转后的 <code>q, k</code> 和未旋转的 <code>v</code> 交给 <code>ctx.attn_backend.forward(...)</code>，在其内部先写 KV Cache 再算 FlashAttention / FlashInfer。</li>
+</ul>
+<p><strong>2. <code>GatedMLP</code>（<code>models/utils.py</code> &amp; <code>layers/activation.py</code>）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/models/utils.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">GatedMLP</span>(<span class="hljs-title class_ inherited__">BaseOP</span>):
+<span class="hljs-meta">    @nvtx_annotate(<span class="hljs-params"><span class="hljs-string">&quot;MLP&quot;</span></span>)</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, x: torch.Tensor</span>) -&gt; torch.Tensor:
+        gate_up = <span class="hljs-variable language_">self</span>.gate_up_proj.forward(x)  <span class="hljs-comment"># [N, 2 * intermediate_size / tp]</span>
+        <span class="hljs-keyword">del</span> x
+        y = <span class="hljs-variable language_">self</span>.act_fn(gate_up)                <span class="hljs-comment"># flashinfer.silu_and_mul -&gt; [N, intermediate_size / tp]</span>
+        <span class="hljs-keyword">del</span> gate_up
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.down_proj.forward(y)        <span class="hljs-comment"># RowParallel + AllReduce -&gt; [N, hidden_size]</span>
+</code></pre>
+<p><code>silu_and_mul</code> 将切分、<code>SiLU(gate)</code> 与 <code>* up</code> 融合在单个 FlashInfer kernel 内执行，避免写出中间激活张量。</p>
+<p><strong>3. <code>ParallelLMHead</code>（<code>layers/embedding.py</code>）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/layers/embedding.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">ParallelLMHead</span>(<span class="hljs-title class_ inherited__">VocabParallelEmbedding</span>):
+<span class="hljs-meta">    @nvtx_annotate(<span class="hljs-params"><span class="hljs-string">&quot;LMHead&quot;</span></span>)</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, x: torch.Tensor</span>) -&gt; torch.Tensor:
+        ctx = get_global_ctx()
+        batch = ctx.batch
+        bs = batch.size
+        <span class="hljs-keyword">if</span> batch.is_prefill:
+            indices = batch.attn_metadata.get_last_indices(bs)
+            x = x[indices].contiguous()
+            <span class="hljs-keyword">del</span> indices
+
+        module = <span class="hljs-variable language_">self</span>.tied_embedding <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>
+        logits = F.linear(x, module.weight, <span class="hljs-variable language_">self</span>.bias)
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.tp_size == <span class="hljs-number">1</span>:
+            <span class="hljs-keyword">return</span> logits
+        <span class="hljs-comment"># TP &gt; 1 时 AllGather 各卡局部词表分数并拼接还原完整词表</span>
+        ...
+</code></pre>
+<p>Prefill 阶段 <code>x</code> 的形状为 <code>[N, C]</code>（包含每条请求所有未缓存 prompt token），<code>FAMetadata.get_last_indices(bs)</code> 返回 <code>self.cu_seqlens_q[1 : 1 + bs] - 1</code>，精准抽取每条请求的最后一个 token，将 <code>x</code> 裁剪为 <code>[bs, C]</code> 后再做词表投影，直接输出 <code>[bs, vocab_size]</code> 的 <code>logits</code>。Decode 阶段每条请求本身只输入 1 个 token，<code>x</code> 已经是 <code>[padded_bs, C]</code>，无需裁剪。</p>
+</div></details>
+<h3 id="24-规则布局的数学验证与张量形状检查">2.4 规则布局的数学验证与张量形状检查</h3>
+<p>为便于手算验证 GQA 与因果掩码，先用规则 4D 布局（非 GPU 后端打包布局）写出等价的 PyTorch 教学参考实现：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 教学参考（非 mini-sglang 后端源码）：假定 q:[B,Hq,T,D], k/v:[B,Hkv,T,D] 已完成 QK-Norm 与 RoPE</span>
+groups = q.shape[<span class="hljs-number">1</span>] // k.shape[<span class="hljs-number">1</span>]
+k = k.repeat_interleave(groups, dim=<span class="hljs-number">1</span>)
+v = v.repeat_interleave(groups, dim=<span class="hljs-number">1</span>)
+scores = q @ k.transpose(-<span class="hljs-number">1</span>, -<span class="hljs-number">2</span>) / (q.shape[-<span class="hljs-number">1</span>] ** <span class="hljs-number">0.5</span>)
+T = q.shape[-<span class="hljs-number">2</span>]
+allowed = torch.ones(T, T, dtype=torch.<span class="hljs-built_in">bool</span>, device=q.device).tril()
+scores = scores.masked_fill(~allowed, <span class="hljs-built_in">float</span>(<span class="hljs-string">&quot;-inf&quot;</span>))
+weights = scores.<span class="hljs-built_in">float</span>().softmax(dim=-<span class="hljs-number">1</span>).to(q.dtype)
+attention = weights @ v
+</code></pre>
+<p>以 $B=1, T=3, C=32, H_q=4, H_{kv}=2, D=8, V=64$ 为例核对各节点形状：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>计算节点</th>
+<th>规则教学布局形状</th>
+<th>mini-sglang 打包布局形状（Prefill $N=3$）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>input_ids</code> / Embedding</td>
+<td><code>[1, 3]</code> / <code>[1, 3, 32]</code></td>
+<td><code>[3]</code> / <code>[3, 32]</code></td>
+</tr>
+<tr>
+<td><code>Q</code> / 原始 <code>K, V</code></td>
+<td><code>[1, 4, 3, 8]</code> / <code>[1, 2, 3, 8]</code></td>
+<td><code>[3, 4, 8]</code> / <code>[3, 2, 8]</code></td>
+</tr>
+<tr>
+<td>Attention 分数矩阵</td>
+<td><code>[1, 4, 3, 3]</code></td>
+<td>FlashAttention SRAM 分块内在线计算，不物化到 HBM</td>
+</tr>
+<tr>
+<td>全位置 logits / 末位 logits</td>
+<td><code>[1, 3, 64]</code> / <code>[1, 64]</code></td>
+<td><code>ParallelLMHead</code> 直接切片，仅产出 <code>[1, 64]</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>检验三条不变量：<strong>因果性</strong>（修改未来第 2 个 token 不改变位置 0、1 的输出）、<strong>单步推进</strong>（每步仅追加 1 个新 token）、<strong>末位预测</strong>（输入 <code>[1, 2, 3]</code> 时仅位置 2 的 logits 用于采样第 4 个 token）。</p>
+<hr>
+<h2 id="03-从-logits-到文本采样策略与自回归引擎"><span class="step-badge">03</span> 从 Logits 到文本：采样策略与自回归引擎</h2>
+<p>拿到 <code>[bs, vocab_size]</code> 的 <code>logits</code> 后，推理系统通过<strong>采样（Sampling）</strong>选出下一个 token，将其追加到序列末尾并循环执行，直到满足停止条件。</p>
+<figure class="book-figure"><img src="../assets/images/part2/3-8-%E8%87%AA%E5%9B%9E%E5%BD%92%E7%94%9F%E6%88%90%E5%BE%AA%E7%8E%AF.png" alt="图 3-8：自回归生成闭环——Forward 产出 Logits，采样选出新 Token 并回填为下一步输入" loading="lazy" /><figcaption>图 3-8：自回归生成闭环——Forward 产出 Logits，采样选出新 Token 并回填为下一步输入</figcaption></figure>
+<h3 id="31-常见采样策略与数学定义">3.1 常见采样策略与数学定义</h3>
+<p>语言生成是开放概率任务，不同场景需要在<strong>确定性</strong>与<strong>多样性</strong>之间权衡：</p>
+<ul>
+<li><strong>Greedy（贪心解码）</strong>：直接取 $\arg\max_i \text{logit}_i$，完全确定性，适合事实抽取与代码补全，但容易陷入局部重复循环。</li>
+<li><strong>Temperature（温度缩放）</strong>：在 Softmax 之前将 logits 除以温度 $T > 0$，调节分布熵值：</li>
+</ul>
+<p>\[
+p_i = \frac{\exp(\text{logit}_i / T)}{\sum_{j=1}^{V} \exp(\text{logit}_j / T)}
+\]</p>
+<ul>
+<li>$T = 1$：原始分布；$T < 1$：拉大高分与低分差距，分布更尖锐；$T > 1$：压平差距，分布更平坦；</li>
+<li>$T \to 0^+$：退化为 Greedy；$T \to \infty$：退化为词表均匀分布。</li>
+<li><strong>Top-k 截断</strong>：仅保留概率最高的固定 $k$ 个 token，屏蔽其余长尾候选，重新归一化后采样。</li>
+<li><strong>Top-p（Nucleus）截断</strong>：按概率降序排列，动态保留累计概率首次达到阈值 $p$ 的最小候选集合 $\mathcal{V}_p$，再重归一化采样。当分布很尖锐时 $\vert\mathcal{V}_p\vert$ 自动缩小，分布平缓时自动扩大，比固定 Top-k 更具自适应性。</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>策略</th>
+<th>作用层级</th>
+<th>核心机制</th>
+<th>是否随机</th>
+<th>等价/退化边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Greedy</strong></td>
+<td>最终决策</td>
+<td>直接 <code>argmax(logits)</code></td>
+<td>否</td>
+<td>等价于 <code>top_k = 1</code> 或 $T \to 0^+$</td>
+</tr>
+<tr>
+<td><strong>Temperature</strong></td>
+<td>分布形状</td>
+<td>缩放 logits 差异</td>
+<td>间接控制熵</td>
+<td>$T=1$ 不变；$T \to 0^+$ 贪心；$T \to \infty$ 均匀</td>
+</tr>
+<tr>
+<td><strong>Top-k</strong></td>
+<td>候选截断</td>
+<td>固定保留前 $k$ 高概率词</td>
+<td>截断后采样</td>
+<td>$k=1$ 贪心；$k=V$ 不截断</td>
+</tr>
+<tr>
+<td><strong>Top-p</strong></td>
+<td>候选截断</td>
+<td>动态保留累计概率 $\ge p$ 的最小集合</td>
+<td>截断后采样</td>
+<td>$p=1.0$ 不截断；$p \to 0^+$ 近似贪心</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="32-自回归生成循环与停止条件">3.2 自回归生成循环与停止条件</h3>
+<p>训练时全部真实 token 已知，可并行计算所有位置；推理时第 $t+1$ 个 token 必须等第 $t$ 个 token 采样完成后才能构造输入，因此必须串行推进：</p>
+<figure class="book-figure"><img src="../assets/images/part2/3-9-%E7%94%9F%E6%88%90%E5%BE%AA%E7%8E%AF%E7%A4%BA%E6%84%8F.png" alt="图 3-9：自回归生成循环示意——逐 Token 追加直到触发停止条件" loading="lazy" /><figcaption>图 3-9：自回归生成循环示意——逐 Token 追加直到触发停止条件</figcaption></figure>
+<p>常见<strong>停止条件</strong>包括：① 采样命中 <code>EOS</code>（End of Sequence）token；② 生成数量达到 <code>max_new_tokens</code>（在 <code>mini-sglang</code> 中对应 <code>SamplingParams.max_tokens</code> 与 <code>Req.remain_len == 0</code>）；③ 总序列长度触及模型最大上下文窗口（<code>max_seq_len</code>）；④ 命中自定义停止字符串或结构化输出语法终态。</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 教学极简版（单请求、无 KV Cache）：连接概念与引擎，引出下一节重复计算问题</span>
+<span class="hljs-meta">@torch.inference_mode()</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">naive_generate</span>(<span class="hljs-params">forward_all, tokens, max_new_tokens, eos_id=<span class="hljs-literal">None</span></span>):
+    output = []
+    <span class="hljs-keyword">for</span> _ <span class="hljs-keyword">in</span> <span class="hljs-built_in">range</span>(max_new_tokens):
+        logits = forward_all(tokens)[<span class="hljs-number">0</span>, -<span class="hljs-number">1</span>]
+        token = <span class="hljs-built_in">int</span>(logits.argmax())
+        output.append(token)
+        tokens = torch.cat((tokens, tokens.new_tensor([[token]])), dim=<span class="hljs-number">1</span>)
+        <span class="hljs-keyword">if</span> token == eos_id:
+            <span class="hljs-keyword">break</span>
+    <span class="hljs-keyword">return</span> output
+</code></pre>
+<p>注意区分 <code>model.eval()</code> 与 <code>@torch.inference_mode()</code>：前者切换 Dropout / BatchNorm 等模块行为，后者彻底关闭 Autograd 计算图与版本计数器记录，性能优于 <code>torch.no_grad()</code>。</p>
+<h3 id="33-mini-sglang-引擎执行与-sampler-源码走读">3.3 <code>mini-sglang</code> 引擎执行与 <code>Sampler</code> 源码走读</h3>
+<p>在真实引擎中，生成循环由调度器（Scheduler）与计算引擎（Engine）协作推进。核心入口位于 <code>python/minisgl/engine/engine.py</code> 和 <code>python/minisgl/engine/sample.py</code>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/engine/engine.py: Engine.forward_batch</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">forward_batch</span>(<span class="hljs-params">self, batch: Batch, args: BatchSamplingArgs</span>) -&gt; ForwardOutput:
+    <span class="hljs-keyword">assert</span> torch.cuda.current_stream() == <span class="hljs-variable language_">self</span>.stream
+    <span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.ctx.forward_batch(batch):
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.graph_runner.can_use_cuda_graph(batch):
+            logits = <span class="hljs-variable language_">self</span>.graph_runner.replay(batch)
+        <span class="hljs-keyword">else</span>:
+            logits = <span class="hljs-variable language_">self</span>.model.forward()
+
+    <span class="hljs-keyword">for</span> req <span class="hljs-keyword">in</span> batch.reqs:
+        req.complete_one()
+
+    next_tokens_gpu = <span class="hljs-variable language_">self</span>.sampler.sample(logits[: batch.size], args).to(torch.int32)
+    next_tokens_cpu = next_tokens_gpu.to(<span class="hljs-string">&quot;cpu&quot;</span>, non_blocking=<span class="hljs-literal">True</span>)
+    copy_done_event = torch.cuda.Event()
+    copy_done_event.record(<span class="hljs-variable language_">self</span>.stream)
+    <span class="hljs-keyword">return</span> ForwardOutput(next_tokens_gpu, next_tokens_cpu, copy_done_event)
+</code></pre>
+<p>这段 15 行代码浓缩了高性能推理引擎的 4 项关键工程技巧：</p>
+<ol>
+<li><strong>CUDA Graph 自动分流</strong>：Decode 阶段若 batch 尺寸命中已捕获的图尺寸，直接 <code>graph_runner.replay(batch)</code> 回放，规避 Python 与 CUDA kernel 启动开销；Prefill 或大 batch 走 eager <code>self.model.forward()</code>。</li>
+<li><strong>去除 Dummy Padding</strong>：CUDA Graph 往往会把 batch pad 到固定大小（<code>padded_size</code>），采样前通过 <code>logits[: batch.size]</code> 切掉 dummy request 的输出。</li>
+<li><strong>非阻塞 D2H 回传 + CUDA Event</strong>：<code>next_tokens_gpu.to(&quot;cpu&quot;, non_blocking=True)</code> 配合 <code>copy_done_event.record(self.stream)</code> 异步发起结果回传，<strong>不在 <code>forward_batch</code> 内调用 <code>torch.cuda.synchronize()</code></strong>，使下一轮调度能够与 GPU 计算重叠（Overlap Scheduling）。</li>
+<li><strong>双路径 <code>Sampler</code>（<code>engine/sample.py</code>）</strong>：
+<ul>
+<li><code>Sampler.prepare(batch)</code> 检查 <code>all(p.is_greedy for p in params)</code>（其中 <code>SamplingParams.is_greedy</code> 判定 <code>(temperature &lt;= 0.0 or top_k == 1) and top_p == 1.0</code>）。全贪心 batch 直接返回 <code>BatchSamplingArgs(temperatures=None)</code>，零额外 H2D 拷贝。</li>
+<li>非贪心 batch 时，将每个请求的 <code>temperature</code>（下限钳位 <code>1e-6</code>）、<code>top_k</code>、<code>top_p</code> 打包为 pinned tensor 异步传到 GPU；<code>Sampler.sample</code> 将 <code>logits</code> 转为 <code>fp32</code> 精度（防止 <code>bf16/fp16</code> 在低温缩放下数值溢出），调用 <strong>FlashInfer 融合采样核函数</strong>（<code>softmax(..., enable_pdl=is_sm90_supported())</code> + <code>top_k_top_p_sampling_from_probs</code>）在 GPU 端一次完成截断与重采样，无需将巨型 <code>[bs, 151936]</code> 词表概率表传回 CPU。</li>
+</ul>
+</li>
+</ol>
+<h3 id="34-prefilldecode-与核心概念速查">3.4 Prefill、Decode 与核心概念速查</h3>
+<p>Prefill 与 Decode 运行的是<strong>完全相同的模型权重</strong>，区别仅在于<strong>已知 token 与待生成 token 的并行度</strong>：</p>
+<ul>
+<li><strong>Prefill（预填充）</strong>：一次性并行处理完整 prompt（长度 $p$），建立全层 KV Cache 并产出第 1 个新 token。输入矩阵大、算术强度高，通常是<strong>计算密集型（Compute-Bound）</strong>，决定首字延迟 <strong>TTFT（Time To First Token）</strong>。</li>
+<li><strong>Decode（解码）</strong>：每步仅输入 1 个新 token，必须串行迭代。虽然单步 FLOPs 很小，但每步都要把全部模型权重与历史 KV Cache 从 HBM 搬运到片上，通常是<strong>显存带宽密集型（Memory-Bandwidth-Bound）</strong>，决定逐字延迟 <strong>TPOT / ITL（Time Per Output Token / Inter-Token Latency）</strong>。</li>
+</ul>
+<details class="problem-details"><summary>点击展开本章基础术语速查表</summary><div class="details-body"><ul>
+<li><strong>Hidden State（隐藏状态）</strong>：每层 Transformer 输出的向量表示（规则布局 <code>[B, T, C]</code>，打包布局 <code>[N, C]</code>），随层数加深从静态词向量演化为上下文动态表示。</li>
+<li><strong>Causal Mask（因果掩码）</strong>：上三角置 $-\infty$ 的注意力屏蔽矩阵，确保位置 $t$ 只能看到 $1 \dots t$。</li>
+<li><strong>LM Head / Logits / Softmax</strong>：LM Head 为顶部词表线性投影；Logits 为未归一化实数打分；Softmax 将其归一化为和为 1 的概率分布。</li>
+<li><strong>EOS / <code>max_new_tokens</code> / <code>max_seq_len</code></strong>：分别为序列结束 token、单次请求最大新增 token 上限、模型最大总上下文长度（Prompt + Output）。</li>
+<li><strong>TTFT vs TPOT / ITL</strong>：TTFT 衡量从请求发出到收到第 1 个 token 的时间（受 Prefill 主导）；TPOT/ITL 衡量 Decode 阶段相邻输出 token 的时间间隔（受 HBM 带宽与批大小主导）。</li>
+</ul>
+</div></details>
+<hr>
+<h2 id="04-无-kv-cache-的代价与复杂度推导从-on2on3-到-on"><span class="step-badge">04</span> 无 KV Cache 的代价与复杂度推导：从 $O(n^2)/O(n^3)$ 到 $O(n)$</h2>
+<p>回到第 3.2 节的 <code>naive_generate</code> 循环：因为模型前向本身是无状态的，如果没有外部缓存，生成第 $t$ 个 token 时必须把迄今为止的完整序列 $[x_1, \dots, x_p, y_1, \dots, y_{t-1}]$ 全部重新送进网络。</p>
+<figure class="book-figure"><img src="../assets/images/part2/4-1-%E6%97%A0KVCache%E7%94%9F%E6%88%90%E5%BE%AA%E7%8E%AF.png" alt="图 4-1：无 KV Cache 时的自回归生成循环——每步将不断增长的完整历史重新送入模型" loading="lazy" /><figcaption>图 4-1：无 KV Cache 时的自回归生成循环——每步将不断增长的完整历史重新送入模型</figcaption></figure>
+<h3 id="41-计算浪费根源与逐步示例">4.1 计算浪费根源与逐步示例</h3>
+<p>在因果掩码的约束下，<strong>历史 token $x_1, \dots, x_p, y_1, \dots, y_{t-1}$ 看不到任何后续新生成的 token</strong>。这意味着：一旦某个历史 token 在前一步走完前向传播，它在每一层 Transformer 中的隐藏状态、以及经 $W_K, W_V$ 投影（和 RoPE 旋转）得到的 $K, V$ 向量<strong>在后续所有 Decode 步中都严格不变</strong>！</p>
+<p>没有 KV Cache 时，每一步都会对全部 $T_t$ 个历史 token 重复执行 $W_Q/W_K/W_V$ 投影与完整的 $T_t \times T_t$ 注意力矩阵计算，而最终只保留最后一行 logits，其余 $T_t - 1$ 行的计算结果全部丢弃：</p>
+<figure class="book-figure"><img src="../assets/images/part2/4-2-%E5%8E%86%E5%8F%B2KV%E9%87%8D%E5%A4%8D%E6%8A%95%E5%BD%B1.png" alt="图 4-2：无 KV Cache 时，历史 token 在每一步被反复执行 K/V 投影与注意力重算" loading="lazy" /><figcaption>图 4-2：无 KV Cache 时，历史 token 在每一步被反复执行 K/V 投影与注意力重算</figcaption></figure>
+<p>以 2-token prompt $[x_1, x_2]$ 连续生成 $[y_1, y_2, y_3]$ 为例：</p>
+<ul>
+<li><strong>Step 1</strong>：输入 $[x_1, x_2]$（长 2），计算 $2 \times 2$ 注意力，得 $y_1$；</li>
+<li><strong>Step 2</strong>：输入 $[x_1, x_2, y_1]$（长 3），<strong>重算 $x_1, x_2$ 的 K/V</strong>，计算 $3 \times 3$ 注意力，得 $y_2$；</li>
+<li><strong>Step 3</strong>：输入 $[x_1, x_2, y_1, y_2]$（长 4），<strong>第三次算 $x_1, x_2$、第二次算 $y_1$ 的 K/V</strong>，计算 $4 \times 4$ 注意力，得 $y_3$。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part2/4-3-%E6%97%A0KVCache%E7%A4%BA%E4%BE%8B.png" alt="图 4-3：从序列 x1, x2 到 x1, x2, y1, y2 的重复计算过程，注意力矩阵逐轮按 T×T 膨胀" loading="lazy" /><figcaption>图 4-3：从序列 x1, x2 到 x1, x2, y1, y2 的重复计算过程，注意力矩阵逐轮按 T×T 膨胀</figcaption></figure>
+<h3 id="42-kv-cache-缓存什么与五大常见误解">4.2 KV Cache 缓存什么与五大常见误解</h3>
+<p><strong>KV Cache 的核心思想</strong>：为每一层 Self-Attention 分配一块外部显存缓冲区，把历史 token 经 $W_K, W_V$ 投影（且 $K$ 已施加 RoPE 旋转）后的张量持久化保存。进入第 $t$ 步 Decode 时，仅输入当前 1 个新 token $h_t$，只计算它自己的 $(q_t, k_t, v_t)$，将 $(k_t, v_t)$ 追加写入缓存，再用单个向量 $q_t$ 去查询完整的历史缓存 $[k_1, \dots, k_t]$ 与 $[v_1, \dots, v_t]$。</p>
+<figure class="book-figure"><img src="../assets/images/part2/4-5-KVCache%E5%B7%A5%E4%BD%9C%E5%8E%9F%E7%90%86.png" alt="图 4-5：KV Cache 工作原理——仅追加写入当前 token 的 k_t 与 v_t，q_t 用完即弃不写入缓存" loading="lazy" /><figcaption>图 4-5：KV Cache 工作原理——仅追加写入当前 token 的 k_t 与 v_t，q_t 用完即弃不写入缓存</figcaption></figure>
+<p>不同层的权重 $W_K^{(l)}, W_V^{(l)}$ 完全不同，表示空间互不兼容，因此 <strong>KV Cache 必须按层独立维护</strong>，单批总元素数为 $2 \times L \times B \times H_{kv} \times T \times D$：</p>
+<figure class="book-figure"><img src="../assets/images/part2/4-6-%E5%88%86%E5%B1%82KVCache.png" alt="图 4-6：分层 KV Cache 结构——每层独立维护 K/V 缓存，GQA 通过缩小 H_kv 直接压缩显存" loading="lazy" /><figcaption>图 4-6：分层 KV Cache 结构——每层独立维护 K/V 缓存，GQA 通过缩小 H_kv 直接压缩显存</figcaption></figure>
+<p>借助 KV Cache，Prefill 与 Decode 在缓存读写上形成清晰分工：Prefill 并行写满 prompt 全部 $p$ 个位置，Decode 每步只追加 1 个位置并执行 $1 \times T$ 注意力查询：</p>
+<figure class="book-figure"><img src="../assets/images/part2/4-7-Prefill%E4%B8%8EDecode%E6%B5%81%E7%A8%8B.png" alt="图 4-7：Prefill 一次性写入整段 Prompt 的 K/V，Decode 每步仅追加 1 个新 Token 并查询历史缓存" loading="lazy" /><figcaption>图 4-7：Prefill 一次性写入整段 Prompt 的 K/V，Decode 每步仅追加 1 个新 Token 并查询历史缓存</figcaption></figure>
+<div class="intuition-box"><p class="box-label">工程排雷 · 关于 KV Cache 的五个高频误解</p>
+<ol>
+<li><strong>不是缓存 Hidden State</strong>：若只缓存每层输入 $x$，每步仍需重做 $x W_K, x W_V$ 投影；缓存投影后的 $K, V$ 才能省去投影，且 GQA 下 $2 H_{kv} D \ll C$（显存小得多）。</li>
+<li><strong>不缓存 Query ($Q$)</strong>：历史 token 的 $q_1, \dots, q_{t-1}$ 只用于预测过去的位置，当前第 $t$ 步永远用不到历史 Query。</li>
+<li><strong>不缓存 Attention 权重矩阵或 Logits</strong>：注意力分数依赖当前 $q_t$ 实时点积算出；logits 仅在最后一层产生并立即用于采样。</li>
+<li><strong>不是全层共享，也不是只缓存最后一层</strong>：每一层 Self-Attention 都有独立的 K/V 缓存切片。</li>
+<li><strong>RoPE 时机</strong>：$K$ 通常在<strong>应用 RoPE 之后</strong>写入 KV Cache（Position-baked），读取时无需重复旋转；$V$ 不做 RoPE。</li>
+</ol>
+</div>
+<h3 id="43-严格复杂度推导为什么同时会看到-on2-与-on3">4.3 严格复杂度推导：为什么同时会看到 $O(n^2)$ 与 $O(n^3)$？</h3>
+<figure class="book-figure"><img src="../assets/images/part2/4-4-%E9%87%8D%E5%A4%8D%E8%AE%A1%E7%AE%97%E5%A4%8D%E6%9D%82%E5%BA%A6.png" alt="图 4-4：不同统计口径下的重复计算量级对比" loading="lazy" /><figcaption>图 4-4：不同统计口径下的重复计算量级对比</figcaption></figure>
+<div class="formula-card"><p class="box-label">公式推导 · 无 KV Cache vs 有 KV Cache 的精确渐近复杂度</p>
+<p>设 prompt 长度为 $p$，连续生成 $n$ 个新 token，忽略层数 $L$、头数 $H$、维度 $D$ 等常数，第 $t$ 个 Decode 步（$1 \le t \le n$）的总序列长度为 $T_t = p + t$。假设 $p$ 固定、以生成长度 $n$ 为主变量：</p>
+<p><strong>1. 无 KV Cache（每步重算完整序列 $T_t$）</strong></p>
+<ul>
+<li><strong>单步 K/V 投影</strong>：对 $T_t$ 个 token 全部投影，复杂度 $O(T_t)$（计入维度为 $O(T_t C^2)$）；$n$ 步累计为：</li>
+</ul>
+<p>\[
+\sum_{t=1}^{n} T_t = \sum_{t=1}^{n} (p + t) = np + \frac{n(n+1)}{2} = O(n^2)
+\]</p>
+<ul>
+<li><strong>单步注意力矩阵</strong>：构造完整 $T_t \times T_t$ 分数矩阵，复杂度 $O(T_t^2)$（计入维度为 $O(T_t^2 C)$）；$n$ 步累计为：</li>
+</ul>
+<p>\[
+\sum_{t=1}^{n} T_t^2 = \sum_{t=1}^{n} (p + t)^2 = n p^2 + p n(n+1) + \frac{n(n+1)(2n+1)}{6} = O(n^3)
+\]</p>
+<p><strong>2. 有 KV Cache（历史 K/V 仅算一次，每步仅算新 token）</strong></p>
+<ul>
+<li><strong>单步 K/V 投影</strong>：仅对当前 1 个 token 投影，复杂度 $O(1)$（计入维度为 $O(C^2)$）；$n$ 步累计为：</li>
+</ul>
+<p>\[
+\sum_{t=1}^{n} 1 = O(n)
+\]</p>
+<ul>
+<li><strong>单步注意力查询</strong>：用单个 $q_t$ 与长度为 $T_t$ 的历史 Key 缓存做点积，复杂度 $O(T_t)$（计入维度为 $O(T_t C)$）；$n$ 步累计为：</li>
+</ul>
+<p>\[
+\sum_{t=1}^{n} T_t = np + \frac{n(n+1)}{2} = O(n^2)
+\]</p>
+<p><strong>3. 计入 Prefill 的全流程总复杂度</strong></p>
+<ul>
+<li><strong>无 KV Cache</strong>：总 K/V 投影 $O((p+n)^2)$，总注意力 $O((p+n)^3)$；</li>
+<li><strong>有 KV Cache</strong>：Prefill 投影 $O(p)$ + 注意力 $O(p^2)$，Decode 投影 $O(n)$ + 注意力 $O(n^2)$，全流程总 K/V 投影 $O(p+n)$，总注意力 $O((p+n)^2)$。</li>
+</ul>
+</div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>统计口径</th>
+<th>无 KV Cache</th>
+<th>有 KV Cache</th>
+<th>优化本质</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>单步 K/V 投影</strong></td>
+<td>$O(T)$（$O(Td^2)$）</td>
+<td>$O(1)$（$O(d^2)$）</td>
+<td>历史不再重算投影</td>
+</tr>
+<tr>
+<td><strong>$n$ 步累计 K/V 投影</strong></td>
+<td>$O(n^2)$</td>
+<td><strong>$O(n)$</strong></td>
+<td>线性化（“$O(n^2) \to O(n)$”的主口径）</td>
+</tr>
+<tr>
+<td><strong>单步注意力</strong></td>
+<td>$O(T^2)$（$O(T^2 d)$）</td>
+<td><strong>$O(T)$</strong>（$O(Td)$）</td>
+<td>从 $T \times T$ 矩阵乘降为 $1 \times T$ 向量-矩阵乘</td>
+</tr>
+<tr>
+<td><strong>$n$ 步累计注意力</strong></td>
+<td>$O(n^3)$</td>
+<td>$O(n^2)$</td>
+<td>当前 $q_t$ 仍须遍历全部历史 Key</td>
+</tr>
+<tr>
+<td><strong>缓存显存（空间复杂度）</strong></td>
+<td>$0$</td>
+<td><strong>$O(T)$</strong></td>
+<td>典型<strong>空间换时间</strong>，随 $L, B, H_{kv}, T, D$ 线性增长</td>
+</tr>
+</tbody>
+</table></div>
+<p class="takeaway"><strong>工程法则：</strong>&quot;KV Cache 把推理复杂度从 $O(n^2)$ 降到 $O(n)$&quot;精准指的是<strong>累计 K/V 投影（以及 MLP/Norm 线性层）降为 $O(n)$、单步注意力从 $O(T^2)$ 降为 $O(T)$</strong>。只要仍是全量稠密注意力，生成 $n$ 个 token 的累计注意力计算量依然是 $O(n^2)$，且每步必须从 HBM 读取 $O(T)$ 的历史 KV，这正是长上下文 Decode 阶段迅速撞上显存容量与带宽墙的根本原因。</p>
+<p>通过下面的交互式计算器，你可以直观调节 Qwen3-8B 在 H100 上的输入长度 $S_{\text{in}}$、批大小 $B$ 与输出长度 $S_{\text{out}}$，观察 Prefill TTFT、Decode TPOT 与 KV Cache 显存账本的实时变化：</p>
+<div class="interactive-widget" data-widget="sgl-prefill-decode"></div>
+<hr>
+<h2 id="05-mini-sglang-kv-cache-架构物理显存池页表与策略解耦"><span class="step-badge">05</span> mini-sglang KV Cache 架构：物理显存池、页表与策略解耦</h2>
+<p>明确了“缓存什么”之后，推理引擎必须回答四个具体的工程问题：<strong>K/V 张量存在哪里？请求如何按逻辑位置定位物理地址？哪些空闲槽位可分配与回收？已算好的前缀能否跨请求复用？</strong></p>
+<p><code>mini-sglang</code> 将这四个职责彻底正交解耦为四大组件：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>组件与文件</th>
+<th>解决的核心问题</th>
+<th>关键数据结构</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MHAKVCache</code> (<code>kvcache/mha_pool.py</code>)</td>
+<td>物理 K/V 浮点张量存在 GPU 哪里</td>
+<td><code>_kv_buffer</code> 6D 张量、按层只读 view</td>
+</tr>
+<tr>
+<td><code>page_table</code> &amp; <code>Batch.out_loc</code> (<code>engine/engine.py</code>, <code>core.py</code>)</td>
+<td>某请求第 $i$ 个 token 映射到哪个物理 slot</td>
+<td><code>int32</code> 物理 token slot 索引</td>
+</tr>
+<tr>
+<td><code>BasePrefixCache</code> (<code>kvcache/naive_cache.py</code>, <code>radix_cache.py</code>)</td>
+<td>已算好的前缀能否给后续请求复用</td>
+<td><code>BaseCacheHandle</code>、<code>cached_len</code>、命中索引</td>
+</tr>
+<tr>
+<td><code>CacheManager</code> (<code>scheduler/cache.py</code>)</td>
+<td>物理页的分配、锁定、复用与回收</td>
+<td><code>free_slots</code>、<code>allocate_paged</code>、<code>cache_req</code></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="51-basekvcachepool-与-mhakvcache-6d-物理显存池">5.1 <code>BaseKVCachePool</code> 与 <code>MHAKVCache</code> 6D 物理显存池</h3>
+<p>物理 KV 池对“请求”和“前缀树”完全无感知，在 <code>kvcache/base.py</code> 中仅向 Attention 暴露三个读写原语：<code>k_cache(layer_id)</code>、<code>v_cache(layer_id)</code> 和 <code>store_kv(k, v, out_loc, layer_id)</code>。</p>
+<p><code>MHAKVCache</code>（<code>python/minisgl/kvcache/mha_pool.py</code>）在启动时一次性预分配整块连续 GPU 显存，避免推理过程中的动态显存分配与碎片：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/kvcache/mha_pool.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">MHAKVCache</span>(<span class="hljs-title class_ inherited__">BaseKVCachePool</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, num_kv_heads, num_layers, head_dim, num_pages, page_size, dtype, device</span>):
+        tp_info = get_tp_info()
+        local_kv_heads = div_even(num_kv_heads, tp_info.size, allow_replicate=<span class="hljs-literal">True</span>)
+        <span class="hljs-variable language_">self</span>._kv_buffer = torch.empty(
+            (<span class="hljs-number">2</span>, num_layers, num_pages, page_size, local_kv_heads, head_dim),
+            device=device,
+            dtype=dtype,
+        )
+        <span class="hljs-variable language_">self</span>._k_buffer = <span class="hljs-variable language_">self</span>._kv_buffer[<span class="hljs-number">0</span>]
+        <span class="hljs-variable language_">self</span>._v_buffer = <span class="hljs-variable language_">self</span>._kv_buffer[<span class="hljs-number">1</span>]
+        <span class="hljs-variable language_">self</span>._storage_shape = (num_pages * page_size, local_kv_heads, head_dim)
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">k_cache</span>(<span class="hljs-params">self, index: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>._k_buffer[index]  <span class="hljs-comment"># view: [num_pages, page_size, local_kv_heads, head_dim]</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">v_cache</span>(<span class="hljs-params">self, index: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>._v_buffer[index]
+</code></pre>
+<p>从外到内解读 6D 布局 <code>(2, num_layers, num_pages, page_size, local_kv_heads, head_dim)</code>：</p>
+<ul>
+<li><strong>第 0 维 <code>2</code></strong>：区分 Key（<code>0</code>）与 Value（<code>1</code>）；</li>
+<li><strong>第 1 维 <code>num_layers</code></strong>：按 Transformer 层切片，确保不同层的同一物理 slot 互不干扰；</li>
+<li><strong>第 2、3 维 <code>num_pages, page_size</code></strong>：分页物理块与页内偏移；在 <code>store_kv</code> 写入时可通过 <code>.view(self._storage_shape)</code> 零拷贝展平为 <code>[num_pages * page_size, local_kv_heads, head_dim]</code>，按 token slot 直接索引；</li>
+<li><strong>第 4、5 维 <code>local_kv_heads, head_dim</code></strong>：经 <code>div_even(..., allow_replicate=True)</code> 按 TP 切分后的本地 KV 头数（当 <code>tp_size &gt; num_kv_heads</code> 时允许复制 KV 头）与单头维度。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part2/4-8-KVBuffer%E8%AF%BB%E5%8F%96%E8%B7%AF%E5%BE%84.png" alt="图 4-8：从 6D 完整 KV Buffer 按 K/V 与 layer_id 零拷贝切片出指定层 4D 视图的路径" loading="lazy" /><figcaption>图 4-8：从 6D 完整 KV Buffer 按 K/V 与 layer_id 零拷贝切片出指定层 4D 视图的路径</figcaption></figure>
+<h3 id="52-显存预算与全局-pagetable-初始化">5.2 显存预算与全局 <code>page_table</code> 初始化</h3>
+<p><code>Engine.__init__</code>（<code>python/minisgl/engine/engine.py</code>）先加载模型权重，再通过 <code>_determine_num_pages</code> 精确测算剩余显存可容纳的最大页数：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/engine/engine.py</span>
+cache_per_page = (
+    <span class="hljs-number">2</span>                                  <span class="hljs-comment"># Key + Value</span>
+    * config.model_config.head_dim
+    * div_even(config.model_config.num_kv_heads, config.tp_info.size, allow_replicate=<span class="hljs-literal">True</span>)
+    * config.page_size
+    * <span class="hljs-variable language_">self</span>.dtype.itemsize
+    * config.model_config.num_layers
+)
+model_memory = old_free_memory - new_free_memory
+available_memory = <span class="hljs-built_in">int</span>(config.memory_ratio * old_free_memory) - model_memory
+num_pages = available_memory // cache_per_page
+</code></pre>
+<p>随后同时创建物理池和全局页表：</p>
+<pre><code class="hljs language-python"><span class="hljs-variable language_">self</span>.ctx.kv_cache = create_kvcache_pool(..., num_pages=<span class="hljs-variable language_">self</span>.num_pages + <span class="hljs-number">1</span>, ...)  <span class="hljs-comment"># +1 给 dummy page</span>
+<span class="hljs-variable language_">self</span>.max_seq_len = <span class="hljs-built_in">min</span>(config.max_seq_len, num_tokens)
+aligned_max_seq_len = _align_up_32(<span class="hljs-variable language_">self</span>.max_seq_len)  <span class="hljs-comment"># 32 * 4B = 128 字节缓存行对齐</span>
+<span class="hljs-variable language_">self</span>.ctx.page_table = torch.zeros(
+    (config.max_running_req + <span class="hljs-number">1</span>, aligned_max_seq_len),  <span class="hljs-comment"># +1 行给 CUDA Graph dummy_req</span>
+    dtype=torch.int32, device=<span class="hljs-variable language_">self</span>.device,
+)
+<span class="hljs-variable language_">self</span>.page_table[<span class="hljs-variable language_">self</span>.dummy_req.table_idx].fill_(num_tokens)  <span class="hljs-comment"># dummy 请求全部指向末尾 dummy page</span>
+</code></pre>
+<p>注意三个精巧的底层设计：</p>
+<ol>
+<li><strong><code>num_pages + 1</code> 与 <code>dummy_req</code></strong>：CUDA Graph 固定 batch padding 出来的假请求不能覆盖正常请求的 KV 显存，因此专门在池尾留出第 <code>num_pages</code> 号 dummy page，并把 <code>page_table</code> 最后一行全部填为 <code>num_tokens</code> 指向该安全沙箱页；</li>
+<li><strong>128-byte 对齐</strong>：<code>_align_up_32</code> 使每行 <code>int32</code> 页表长度为 32 的倍数（128 字节），对齐 GPU 内存事务宽度；</li>
+<li><strong>全局页表始终存 raw token slot</strong>：<code>page_table[req.table_idx, pos]</code> 直接给出逻辑位置 <code>pos</code> 的物理 token slot（视作 <code>page_size=1</code> 的统一抽象），仅在具体 Attention 后端需要页号时才切片除以 <code>page_size</code>。</li>
+</ol>
+<h3 id="53-naiveprefixcache-vs-radixprefixcache存储与复用策略解耦">5.3 <code>NaivePrefixCache</code> vs <code>RadixPrefixCache</code>：存储与复用策略解耦</h3>
+<p><code>kvcache/__init__.py</code> 通过注册表支持 <code>&quot;naive&quot;</code> 与 <code>&quot;radix&quot;</code> 两种前缀缓存策略。打开 <code>python/minisgl/kvcache/naive_cache.py</code> 可以看到，<strong><code>NaivePrefixCache</code> 本质上是一个空实现（Null Object Pattern）</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/kvcache/naive_cache.py</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">NaivePrefixCache</span>(<span class="hljs-title class_ inherited__">BasePrefixCache</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">match_prefix</span>(<span class="hljs-params">self, input_ids: torch.Tensor</span>) -&gt; MatchResult:
+        <span class="hljs-keyword">return</span> MatchResult(NaiveCacheHandle())  <span class="hljs-comment"># cached_len 永远为 0</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">insert_prefix</span>(<span class="hljs-params">self, input_ids: torch.Tensor, indices: torch.Tensor</span>) -&gt; InsertResult:
+        <span class="hljs-keyword">return</span> InsertResult(<span class="hljs-number">0</span>, NaiveCacheHandle())  <span class="hljs-comment"># 不登记任何前缀，请求结束即全部回收</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">evict</span>(<span class="hljs-params">self, size: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">if</span> size == <span class="hljs-number">0</span>:
+            <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.empty_tensor
+        <span class="hljs-keyword">raise</span> NotImplementedError(<span class="hljs-string">&quot;NaiveCacheManager does not support eviction.&quot;</span>)
+</code></pre>
+<p>无论启用 <code>naive</code> 还是 <code>radix</code>，底层物理存储都<strong>完全共用同一个 <code>MHAKVCache</code></strong>，Attention 的 <code>store_kv / k_cache / v_cache</code> 一行代码都不用改：</p>
+<ul>
+<li><code>naive</code> 模式下，每次匹配命中长度为 0，请求结束时 <code>cache_req</code> 将全部分配的物理页直接归还 <code>free_slots</code>；</li>
+<li><code>radix</code> 模式下，前缀树只保存 <code>token_ids -&gt; 物理 slot 索引</code> 的元数据映射（不复制 K/V 浮点数），实现跨请求零拷贝复用（详见 Part 2.5）。</li>
+</ul>
+<hr>
+<h2 id="06-storekv-高性能-cuda-写核与请求完整读写生命周期"><span class="step-badge">06</span> <code>store_kv</code> 高性能 CUDA 写核与请求完整读写生命周期</h2>
+<h3 id="61-深入-storecuwarp-级-128-bit-向量化-scatter-写核">6.1 深入 <code>store.cu</code>：Warp 级 128-bit 向量化 Scatter 写核</h3>
+<p>每一层 Attention 算出本轮 $N$ 个新增 token 的 <code>k, v</code> 后，必须按离散地址列表 <code>out_loc</code>（长度 $N$）离散写入 <code>MHAKVCache</code> 对应物理槽位。如果直接用 PyTorch 高级索引 <code>k_cache[out_loc] = k</code>，不仅会触发两次独立 kernel（K、V 分开写）、产生隐式类型转换与索引广播开销，还难以跑满 HBM 写带宽。</p>
+<p><code>mini-sglang</code> 在 <code>kernel/store.py</code> 与 <code>kernel/csrc/jit/store.cu</code> 中手写了一个 <strong>TVM-FFI JIT 编译的融合 CUDA 写核</strong>：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/kernel/store.py</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">store_cache</span>(<span class="hljs-params">k_cache, v_cache, indices, k, v</span>) -&gt; <span class="hljs-literal">None</span>:
+    num_tokens = k_cache.shape[<span class="hljs-number">0</span>]
+    k_cache = k_cache.view(num_tokens, -<span class="hljs-number">1</span>)
+    v_cache = v_cache.view(num_tokens, -<span class="hljs-number">1</span>)
+    element_size = k_cache.shape[<span class="hljs-number">1</span>] * k_cache.element_size()  <span class="hljs-comment"># 单 token 的字节数 = H_kv * D * sizeof(dtype)</span>
+    module = _jit_store_module(element_size)                  <span class="hljs-comment"># 按字节数做编译期模板特化并缓存</span>
+    module.launch(k_cache, v_cache, indices, k, v)
+</code></pre>
+<p>核心 CUDA 设备代码（<code>kernel/csrc/jit/store.cu</code> + <code>include/minisgl/warp.cuh</code>）：</p>
+<pre><code class="hljs language-cpp"><span class="hljs-comment">// python/minisgl/kernel/csrc/jit/store.cu</span>
+<span class="hljs-keyword">template</span> &lt;std::<span class="hljs-type">size_t</span> kNumThreads, std::<span class="hljs-type">size_t</span> kMaxOccupancy, <span class="hljs-type">bool</span> kUsePDL,
+          std::<span class="hljs-type">size_t</span> kElementSize, std::integral T&gt;
+__global__ __launch_bounds__(kNumThreads, kMaxOccupancy) <span class="hljs-function"><span class="hljs-type">void</span>
+<span class="hljs-title">store_kv_cache</span><span class="hljs-params">(<span class="hljs-type">const</span> __grid_constant__ StoreKernelParams params)</span> </span>{
+  <span class="hljs-keyword">constexpr</span> <span class="hljs-keyword">auto</span> kWarpPerBlock = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">unsigned</span>&gt;(kNumThreads / kWarpThreads);
+  <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> warp_id = (threadIdx.x / kWarpThreads) + blockIdx.x * kWarpPerBlock;
+  PDL::<span class="hljs-built_in">wait</span>&lt;kUsePDL&gt;();  <span class="hljs-comment">// Hopper SM90+ Programmatic Dependent Launch 同步点</span>
+
+  <span class="hljs-comment">// 每个 Warp (32 线程) 负责搬运 1 个 Token 的整行 K 和整行 V</span>
+  <span class="hljs-keyword">if</span> (warp_id &lt; params.length) {
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> pos = <span class="hljs-keyword">static_cast</span>&lt;<span class="hljs-type">const</span> T *&gt;(params.indices)[warp_id];
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> dst_k = pointer::<span class="hljs-built_in">offset</span>(params.k_cache, pos * params.kv_cache_stride);
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> src_k = pointer::<span class="hljs-built_in">offset</span>(params.k, warp_id * params.kv_input_stride);
+    warp::<span class="hljs-built_in">copy</span>&lt;kElementSize&gt;(dst_k, src_k);
+
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> dst_v = pointer::<span class="hljs-built_in">offset</span>(params.v_cache, pos * params.kv_cache_stride);
+    <span class="hljs-type">const</span> <span class="hljs-keyword">auto</span> src_v = pointer::<span class="hljs-built_in">offset</span>(params.v, warp_id * params.kv_input_stride);
+    warp::<span class="hljs-built_in">copy</span>&lt;kElementSize&gt;(dst_v, src_v);
+  }
+  PDL::<span class="hljs-built_in">launch</span>&lt;kUsePDL&gt;();
+}
+</code></pre>
+<p>解析四个决定带宽上限的 CUDA 工程技巧：</p>
+<ol>
+<li><strong>Warp-per-Token 线程映射</strong>：每个 block 启动 128 线程（4 个 Warp），1 个 Warp（32 线程）协同搬运 1 个 token 的全部 KV 字节。以 Qwen3-8B 为例（$H_{kv}=8, D=128$, <code>bf16</code>），单个 token 的 K 占 $8 \times 128 \times 2 = 2048\text{ B}$。</li>
+<li><strong>编译期自动向量化合并访存（<code>warp::copy</code>）</strong>：<code>warp.cuh</code> 在编译期检查 <code>kElementSize</code> 能否被 $16 \times 32 = 512\text{ B}$ 整除，自动选用 <strong><code>uint4</code>（16 字节 / 128-bit 向量加载存储指令 <code>LDG.128 / STG.128</code>）</strong>，32 个 lane 并发访问连续 512 字节，<code>#pragma unroll</code> 完全展开循环（2048 B 仅需 4 轮向量拷贝），完美合并 HBM 写事务。</li>
+<li><strong>K/V 融合单次启动</strong>：同一 <code>warp_id</code> 只读取一次 <code>indices[warp_id]</code>，连续拷贝 <code>k</code> 和 <code>v</code>，核函数启动开销减半，并支持步长非连续输入（<code>kv_input_stride</code> 允许直接读取 <code>qkv.split</code> 后的非连续视图，无需先 <code>.contiguous()</code>！）。</li>
+<li><strong>Hopper PDL（Programmatic Dependent Launch）与对比 Triton / 生产 SGLang</strong>：
+<ul>
+<li>在 SM90+ 架构上，PDL 允许当前 kernel 在末尾数据刷出前提前触发下一个依赖 kernel（如 FlashAttention），掩盖 launch 延迟。</li>
+<li><strong>对比 Triton 实现</strong>：若用 Triton 编写等价的 <code>store_kv_kernel</code>，思路完全一致——每个 Program（<code>tl.program_id(0)</code>）处理 1 个 token，加载 <code>pos = tl.load(out_loc_ptr + pid)</code>，用 <code>offs = tl.arange(0, BLOCK_SIZE)</code> 一次性向量化 <code>tl.load / tl.store</code> 完成 K、V 搬运；但 JIT CUDA 核在极小 batch（如 Decode $N=1\sim 8$）下启动延迟和寄存器控制更极致。</li>
+<li><strong>生产级 SGLang</strong>：在 <code>MHATokenToKVPool.set_kv_buffer</code> 中提供 Triton <code>copy_kv_cache</code> 与 <code>sgl_kernel</code> CUDA 后端，同时额外支持 <strong>FP8 E4M3 在线量化写入</strong>与 DeepSeek <strong>MLA 单潜变量压缩缓存（<code>MLATokenToKVPool</code>）</strong>。</li>
+</ul>
+</li>
+</ol>
+<h3 id="62-一个请求的完整-kv-读写与回收生命周期">6.2 一个请求的完整 KV 读写与回收生命周期</h3>
+<p>把 Scheduler、CacheManager 与 FlashAttentionBackend 串成闭环，一个请求 <code>Req</code>（<code>core.py</code>）通过三个游标维护自己的 KV 进度：</p>
+<ul>
+<li><strong><code>cached_len</code></strong>：$[0, \text{cached\_len})$ 已有有效 K/V，直接读缓存；</li>
+<li><strong><code>device_len</code></strong>：本轮前向覆盖的总逻辑长度；</li>
+<li><strong><code>extend_len = device_len - cached_len</code></strong>：本轮真正需要计算并写入 K/V 的新增 token 数；</li>
+<li><strong><code>complete_one()</code></strong>：本轮前向完成后执行 <code>cached_len = device_len; device_len += 1</code>，将刚算完的区间划入已缓存区，并为下一轮 Decode 预留 1 个槽位。</li>
+</ul>
+<p>整条请求链路严格遵循 4 个阶段：</p>
+<ol>
+<li>
+<p><strong>阶段 A · Prefill 前缀匹配与锁定（<code>scheduler/cache.py</code> &amp; <code>scheduler/prefill.py</code>）</strong>
+<code>CacheManager.match_req</code> 仅匹配 <code>req.input_ids[: input_len - 1]</code>——<strong>刻意留出最后一个 prompt token 不跳过</strong>，因为模型必须计算末尾位置的 logits 以采样第 1 个输出 token。命中前缀后立刻调用 <code>cache_manager.lock(handle)</code> 防止被其他请求驱逐，并将命中物理 slot 写入 <code>page_table[table_idx][:cached_len]</code>。</p>
+</li>
+<li>
+<p><strong>阶段 B · 按页分配与生成 <code>batch.out_loc</code>（<code>scheduler/scheduler.py</code> &amp; <code>scheduler/cache.py</code>）</strong>
+进入 <code>_prepare_batch</code> 时，先由 <code>allocate_paged</code> 检查 <code>[cached_len, device_len)</code> 跨越了哪些新页（<code>div_ceil(cached_len, page_size)</code> 到 <code>div_ceil(device_len, page_size)</code>），从 <code>free_slots</code> 取出空闲页起始 slot，经 <code>_page_to_token</code> 展开为逐 token slot 写入 <code>page_table</code>。随后生成本轮逻辑位置 <code>batch.positions</code> 和二维索引 <code>input_mapping = (table_idx, pos)</code>，一次查表得到 <code>batch.out_loc = page_table[input_mapping]</code>（长度严格等于 $\sum \text{extend\_len}$）。</p>
+</li>
+<li>
+<p><strong>阶段 C · Attention 先写后读与页号适配（<code>attention/fa.py</code>）</strong></p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/attention/fa.py: FlashAttentionBackend.forward</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">forward</span>(<span class="hljs-params">self, q, k, v, layer_id, batch</span>) -&gt; torch.Tensor:
+    metadata = batch.attn_metadata
+    <span class="hljs-variable language_">self</span>.kvcache.store_kv(k, v, batch.out_loc, layer_id)   <span class="hljs-comment"># ① 必须先写入本轮新 K/V</span>
+    <span class="hljs-keyword">return</span> _fa_sgl_impl(                                   <span class="hljs-comment"># ② 再统一读取 [0, device_len) 上下文</span>
+        q=q,
+        k_cache=<span class="hljs-variable language_">self</span>.kvcache.k_cache(layer_id),
+        v_cache=<span class="hljs-variable language_">self</span>.kvcache.v_cache(layer_id),
+        page_table=metadata.page_table,                    <span class="hljs-comment"># 已由 token slot 切片并 floor 除以 page_size 转为页号</span>
+        cache_seqlens=metadata.cache_seqlens,
+        ...
+    )
+</code></pre>
+<p><strong>顺序绝不可颠倒</strong>：只有先将本轮 $k, v$ 写入当前层缓存，随后的 <code>flash_attn_with_kvcache</code> 才能在因果掩码约束下同时看到历史缓存与本轮新增 token（包括当前 token 自己）。</p>
+</li>
+<li>
+<p><strong>阶段 D · 复用登记与尾部槽位回收（<code>scheduler/cache.py: cache_req</code>）</strong>
+Prefill 阶段结束或请求终止时，<code>cache_req(req, finished=...)</code> 将 $[0, \text{cached\_len})$ 提交给 <code>prefix_cache.insert_prefix</code> 并分三类处置物理页：</p>
+<ul>
+<li><strong>原命中前缀 $[0, \text{old\_cached\_len})$</strong>：释放 <code>old_handle</code> 锁；</li>
+<li><strong>并发重复区间 $[\text{old\_cached\_len}, \text{cached\_len})$</strong>：本请求运行期间已被其他请求抢先登记的重复物理页，立即回收至 <code>free_slots</code> 防止显存泄漏；</li>
+<li><strong>新登记前缀 vs 不可登记尾部</strong>：新登记部分保留在 KV 池供后续请求复用；若 <code>finished=True</code>，将末尾无法对齐或未登记的 <code>[new_handle.cached_len :]</code> 归还 <code>free_slots</code>（<strong>无需清零显存</strong>，下次分配直接覆写）。</li>
+</ul>
+</li>
+</ol>
+<details class="problem-details"><summary>点击展开完整源码走读：Scheduler._prepare_batch 与 CacheManager.cache_req</summary><div class="details-body"><pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/scheduler/scheduler.py（节选）</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">_prepare_batch</span>(<span class="hljs-params">self, batch: Batch</span>) -&gt; ForwardInput:
+    <span class="hljs-variable language_">self</span>.engine.graph_runner.pad_batch(batch)
+    <span class="hljs-variable language_">self</span>.cache_manager.allocate_paged(batch.reqs)      <span class="hljs-comment"># 1. 先补齐 page_table</span>
+    batch.positions = _make_positions(batch, <span class="hljs-variable language_">self</span>.device)
+    input_mapping = _make_input_tuple(batch, <span class="hljs-variable language_">self</span>.device)
+    batch.out_loc = <span class="hljs-variable language_">self</span>.engine.page_table[input_mapping]  <span class="hljs-comment"># 2. 再提取本轮每 token 的写入 slot</span>
+    <span class="hljs-variable language_">self</span>.engine.attn_backend.prepare_metadata(batch)   <span class="hljs-comment"># 3. 为 FA/FI 转换页号与 cu_seqlens</span>
+    ...
+
+<span class="hljs-comment"># python/minisgl/scheduler/cache.py（节选）</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">cache_req</span>(<span class="hljs-params">self, req: Req, *, finished: <span class="hljs-built_in">bool</span></span>) -&gt; <span class="hljs-literal">None</span>:
+    insert_ids = req.input_ids[: req.cached_len]
+    page_indices = <span class="hljs-variable language_">self</span>.page_table[req.table_idx, : req.cached_len]
+    old_handle = req.cache_handle
+    cached_len, new_handle = <span class="hljs-variable language_">self</span>.prefix_cache.insert_prefix(insert_ids, page_indices)
+    <span class="hljs-variable language_">self</span>.unlock(old_handle)
+    <span class="hljs-comment"># 归还“运行期间被并发请求提前缓存”的重复物理槽位，防止内存泄漏</span>
+    <span class="hljs-variable language_">self</span>._free(page_indices[old_handle.cached_len : cached_len])
+    <span class="hljs-keyword">if</span> finished:
+        <span class="hljs-variable language_">self</span>._free(page_indices[new_handle.cached_len :])
+    <span class="hljs-keyword">else</span>:
+        req.cache_handle = new_handle
+        <span class="hljs-variable language_">self</span>.lock(new_handle)
+</code></pre>
+<p>注意 <code>CacheManager._free</code> 仅将每个空闲页的起始 token slot（<code>indices[::self.page_size]</code>）拼接回 <code>self.free_slots</code>，并支持 <code>lazy_free_region()</code> 上下文管理器批量合并 <code>torch.cat</code>，减少高频小张量拼接带来的 GPU 同步开销。</p>
+</div></details>
+<hr>
+<h2 id="07-本章核心法则与自测题"><span class="step-badge">07</span> 本章核心法则与自测题</h2>
+<p class="takeaway"><strong>工程法则：</strong>单步前向的核心优化是<strong>消零（Ragged Packing）、算子融合（RMSNormFused / silu_and_mul / QKV Merged）与裁剪冗余投影（LM Head 末位切片）</strong>；KV Cache 的核心架构是<strong>物理存储（6D MHAKVCache）、逻辑映射（page_table / out_loc）、高速写核（Warp 级 128-bit store_cache）与复用策略（Naive / Radix）四层解耦</strong>。</p>
+<details class="problem-details"><summary>点击展开本章综合自测题与参考解析（共 8 题）</summary><div class="details-body"><p><strong>1. 为什么 <code>mini-sglang</code> 在 Prefill 阶段的 <code>ParallelLMHead</code> 不必对每个输入位置都做词表投影？</strong></p>
+<ul>
+<li>推理时只有每条请求的最后一个 token 位置用于预测下一个新 token。<code>ParallelLMHead.forward</code> 通过 <code>batch.attn_metadata.get_last_indices(bs)</code>（即 <code>cu_seqlens_q[1:1+bs] - 1</code>）先将 <code>[N, C]</code> 切片为 <code>[bs, C]</code>，再与 <code>[V, C]</code> 做矩阵乘，跳过其余 $N - \text{bs}$ 个无效位置的巨额词表投影。</li>
+</ul>
+<p><strong>2. <code>Qwen3DecoderLayer.forward</code> 中没有显式残差加法，它在哪里完成？</strong></p>
+<ul>
+<li>融合在 <code>RMSNormFused.forward</code> 中。第 0 层 <code>input_layernorm</code> 保存初始 <code>residual</code>；之后每次 <code>post_attention_layernorm</code> 与下一层 <code>input_layernorm</code> 都调用 FlashInfer <code>fused_add_rmsnorm</code> 原地将上一子层输出加回 <code>residual</code> 并归一化；最后一层 MLP 的残差由 <code>Qwen3Model</code> 末尾的 <code>self.norm</code> 收口完成。</li>
+</ul>
+<p><strong>3. 在规则布局验证表中（$B=1, T=3, C=32, H_q=4, H_{kv}=2, D=8, V=64$），若将 $H_{kv}$ 从 2 改为 1（MQA），哪些张量形状会变化？</strong></p>
+<ul>
+<li>原始 <code>K</code>、<code>V</code> 从 <code>[1, 2, 3, 8]</code> 变为 <code>[1, 1, 3, 8]</code>，KV Cache 显存直接减半；<code>Q</code>（<code>[1, 4, 3, 8]</code>）、Attention 分数矩阵（<code>[1, 4, 3, 3]</code>）、隐藏状态及 logits 形状均不变。</li>
+</ul>
+<p><strong>4. Logits 和概率分布有何本质区别？<code>Temperature</code>、<code>Top-k</code>、<code>Top-p</code> 在 <code>Sampler</code> 中的执行顺序是什么？</strong></p>
+<ul>
+<li>Logits 是未归一化实数打分（可负、和不为 1）；经 Softmax 后才是概率分布。在 <code>engine/sample.py</code> 中，先由 <code>sampling.softmax(logits.float(), temperatures)</code> 完成温度缩放与概率归一化，再按需依次应用 Top-k / Top-p 截断并重归一化采样；若整批均为贪心请求，直接走 <code>torch.argmax(logits, dim=-1)</code> 快速路径。</li>
+</ul>
+<p><strong>5. &quot;KV Cache 将复杂度从 $O(n^2)$ 降到 $O(n)$&quot;精准指哪部分计算？为什么累计注意力仍是 $O(n^2)$？</strong></p>
+<ul>
+<li>精准指生成 $n$ 个 token 时的<strong>累计 K/V 投影（及线性层/MLP）从 $\sum_{t=1}^n T_t = O(n^2)$ 降为 $\sum_{t=1}^n 1 = O(n)$</strong>，同时<strong>单步注意力从 $O(T^2)$ 降为 $O(T)$</strong>。由于稠密注意力中第 $t$ 步的 $q_t$ 仍须与全部 $T_t = p+t$ 个历史 Key 计算点积，累计 $n$ 步的注意力计算量仍为 $\sum_{t=1}^n (p+t) = O(n^2)$。</li>
+</ul>
+<p><strong>6. <code>MHAKVCache._kv_buffer</code> 的第 0、1、2、3 维分别表示什么？为什么读写时必须传入 <code>layer_id</code>？</strong></p>
+<ul>
+<li>依次表示 <code>K/V (2)</code>、<code>num_layers</code>、<code>num_pages</code>、<code>page_size</code>。因为不同 Transformer 层的 $W_K^{(l)}, W_V^{(l)}$ 参数不同，各层 K/V 处于不同表示空间，必须按 <code>layer_id</code> 定位该层专属的物理切片，不可跨层混用。</li>
+</ul>
+<p><strong>7. 若 <code>page_size=4</code>，<code>free_slots</code> 中存在值 <code>8</code>，它代表第几页？<code>_page_to_token</code> 会将其展开为什么？</strong></p>
+<ul>
+<li><code>free_slots</code> 存的是页起始 token slot，因此 <code>8</code> 代表第 <code>8 // 4 = 2</code> 号物理页（0-indexed）。<code>_page_to_token</code> 加上偏移 <code>[0, 1, 2, 3]</code> 后展开为 token slot <code>[8, 9, 10, 11]</code>。</li>
+</ul>
+<p><strong>8. 为什么 Scheduler 必须先调用 <code>allocate_paged</code>，再用 <code>page_table[input_mapping]</code> 生成 <code>batch.out_loc</code>？如果顺序颠倒会发生什么？</strong></p>
+<ul>
+<li><code>page_table</code> 初始化为全 0（或残留旧值）。只有先执行 <code>allocate_paged</code> 将新分配的物理 slot 写入 <code>[cached_len, device_len)</code> 对应的页表项，<code>page_table[input_mapping]</code> 才能读出有效目标地址。若顺序颠倒，<code>out_loc</code> 将读到 <code>0</code> 或已释放的脏 slot，<code>store_kv</code> 写核会直接把新 K/V 写到物理 slot 0 覆盖其他活跃请求的缓存，导致严重的输出乱码。</li>
+</ul>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../p2-architecture/"><span class="pager-dir">← 上一章 (Part 2.1)</span><span class="pager-title">mini-sglang 架构与请求流</span></a>
+        <a class="pager-card next" href="../p2-http-batching/"><span class="pager-dir">下一章 (Part 2.3) →</span><span class="pager-title">并发服务与连续批处理</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#01-token-到-logits完整-forward-pass-数据流">01 Token 到 Logits：完整 Forward Pass 数据流</a></li><li class="toc-h3"><a href="#11-tokenizeembedding-与张量布局差异">1.1 Tokenize、Embedding 与张量布局差异</a></li><li class="toc-h3"><a href="#12-位置编码rope与注意力机制gqa-qk-norm-causal-mask">1.2 位置编码（RoPE）与注意力机制（GQA + QK-Norm + Causal Mask）</a></li><li class="toc-h3"><a href="#13-transformer-blockpre-norm残差与门控-mlpswiglu">1.3 Transformer Block：Pre-Norm、残差与门控 MLP（SwiGLU）</a></li><li class="toc-h3"><a href="#14-lm-head-与-logits">1.4 LM Head 与 Logits</a></li><li class="toc-h3"><a href="#15-现代-llm-核心结构演进速查">1.5 现代 LLM 核心结构演进速查</a></li><li class="toc-h2"><a href="#02-mini-sglang-前向源码剖析global-context-与-qwen3-实现">02 mini-sglang 前向源码剖析：Global Context 与 Qwen3 实现</a></li><li class="toc-h3"><a href="#21-全局元数据上下文-context-与核心数据结构">2.1 全局元数据上下文 Context 与核心数据结构</a></li><li class="toc-h3"><a href="#22-qwen3forcausallm-qwen3decoderlayer-融合残差链路">2.2 Qwen3ForCausalLM → Qwen3DecoderLayer → 融合残差链路</a></li><li class="toc-h3"><a href="#23-逐模块拆解ropeattentionlayergatedmlp-与-parallellmhead">2.3 逐模块拆解：RoPE、AttentionLayer、GatedMLP 与 ParallelLMHead</a></li><li class="toc-h3"><a href="#24-规则布局的数学验证与张量形状检查">2.4 规则布局的数学验证与张量形状检查</a></li><li class="toc-h2"><a href="#03-从-logits-到文本采样策略与自回归引擎">03 从 Logits 到文本：采样策略与自回归引擎</a></li><li class="toc-h3"><a href="#31-常见采样策略与数学定义">3.1 常见采样策略与数学定义</a></li><li class="toc-h3"><a href="#32-自回归生成循环与停止条件">3.2 自回归生成循环与停止条件</a></li><li class="toc-h3"><a href="#33-mini-sglang-引擎执行与-sampler-源码走读">3.3 mini-sglang 引擎执行与 Sampler 源码走读</a></li><li class="toc-h3"><a href="#34-prefilldecode-与核心概念速查">3.4 Prefill、Decode 与核心概念速查</a></li><li class="toc-h2"><a href="#04-无-kv-cache-的代价与复杂度推导从-on2on3-到-on">04 无 KV Cache 的代价与复杂度推导：从 $O(n^2)/O(n^3)$ 到 $O(n)$</a></li><li class="toc-h3"><a href="#41-计算浪费根源与逐步示例">4.1 计算浪费根源与逐步示例</a></li><li class="toc-h3"><a href="#42-kv-cache-缓存什么与五大常见误解">4.2 KV Cache 缓存什么与五大常见误解</a></li><li class="toc-h3"><a href="#43-严格复杂度推导为什么同时会看到-on2-与-on3">4.3 严格复杂度推导：为什么同时会看到 $O(n^2)$ 与 $O(n^3)$？</a></li><li class="toc-h2"><a href="#05-mini-sglang-kv-cache-架构物理显存池页表与策略解耦">05 mini-sglang KV Cache 架构：物理显存池、页表与策略解耦</a></li><li class="toc-h3"><a href="#51-basekvcachepool-与-mhakvcache-6d-物理显存池">5.1 BaseKVCachePool 与 MHAKVCache 6D 物理显存池</a></li><li class="toc-h3"><a href="#52-显存预算与全局-pagetable-初始化">5.2 显存预算与全局 page_table 初始化</a></li><li class="toc-h3"><a href="#53-naiveprefixcache-vs-radixprefixcache存储与复用策略解耦">5.3 NaivePrefixCache vs RadixPrefixCache：存储与复用策略解耦</a></li><li class="toc-h2"><a href="#06-storekv-高性能-cuda-写核与请求完整读写生命周期">06 store_kv 高性能 CUDA 写核与请求完整读写生命周期</a></li><li class="toc-h3"><a href="#61-深入-storecuwarp-级-128-bit-向量化-scatter-写核">6.1 深入 store.cu：Warp 级 128-bit 向量化 Scatter 写核</a></li><li class="toc-h3"><a href="#62-一个请求的完整-kv-读写与回收生命周期">6.2 一个请求的完整 KV 读写与回收生命周期</a></li><li class="toc-h2"><a href="#07-本章核心法则与自测题">07 本章核心法则与自测题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

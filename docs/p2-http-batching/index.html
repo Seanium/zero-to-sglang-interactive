@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HTTP 并发服务、Continuous Batching 与 Overlap 调度 · Zero-to-SGLang 交互精学版</title>
+  <meta name="description" content="FastAPI 流式响应、Chunked Prefill 与调度器核心源码" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Zero-to-SGLang<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">mini-sglang ↗</a>
+      <a class="icon-btn" href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">原课程 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/zero-to-sglang-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">起步与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>课程总览与快速起步</span></a>
+<a class="nav-link" href="../p1-llm-inference/"><span class="nav-part">P1.1</span><span>LLM 与推理本质</span></a>
+<a class="nav-link" href="../p1-gpu-ds-bench/"><span class="nav-part">P1.2</span><span>GPU、数据结构与压测</span></a>
+<div class="sidebar-group-title">手写 mini-sglang</div>
+<a class="nav-link" href="../p2-architecture/"><span class="nav-part">P2.1</span><span>mini-sglang 架构与请求流</span></a>
+<a class="nav-link" href="../p2-forward-kv/"><span class="nav-part">P2.2</span><span>前向生成与 KV Cache</span></a>
+<a class="nav-link active" href="../p2-http-batching/"><span class="nav-part">P2.3</span><span>并发服务与连续批处理</span></a>
+<a class="nav-link" href="../p2-paged-kv/"><span class="nav-part">P2.4</span><span>Paged KV 与显存管理</span></a>
+<a class="nav-link" href="../p2-radix-attention/"><span class="nav-part">P2.5</span><span>RadixAttention 前缀缓存</span></a>
+<a class="nav-link" href="../p2-tp-speculative/"><span class="nav-part">P2.6</span><span>张量并行与投机解码</span></a>
+<div class="sidebar-group-title">生产级 SGLang</div>
+<a class="nav-link" href="../p3-attn-quant/"><span class="nav-part">P3.1</span><span>注意力后端与低精度量化</span></a>
+<a class="nav-link" href="../p3-hicache-scale/"><span class="nav-part">P3.2</span><span>分层缓存与横向扩展</span></a>
+<a class="nav-link" href="../p3-pd-disagg/"><span class="nav-part">P3.3</span><span>Prefill/Decode 分离</span></a>
+<div class="sidebar-group-title">部署与工程实践</div>
+<a class="nav-link" href="../p4-deploy-profile/"><span class="nav-part">P4</span><span>部署、Profiling 与 PR</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 2.3 · Zero-to-SGLang 交互精学版</div>
+        <h1 class="chapter-title">HTTP 并发服务、Continuous Batching 与 Overlap 调度</h1>
+        <p class="chapter-subtitle">FastAPI 流式响应、Chunked Prefill 与调度器核心源码</p>
+        <div class="chapter-meta">
+          <span>参考：<a href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">datawhalechina/zero-to-sglang</a> &amp; <a href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">sgl-project/mini-sglang</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>前两节完成了单次前向计算、采样循环与 KV Cache 复用，但那仍是一个本地单请求程序。要让多路外部应用同时调用模型并压榨 GPU 算力，推理引擎必须打通四层核心系统能力：<strong>异步 HTTP/SSE 并发服务</strong>、<strong>迭代级连续批处理（Continuous Batching）</strong>、<strong>CPU/GPU 零气泡重叠调度（Overlap Scheduling）</strong> 以及 <strong>CUDA Graph 静态图重放</strong>。本节对照 <code>mini-sglang</code> 真实源码（<code>server/api_server.py</code>、<code>scheduler/</code> 与 <code>engine/graph.py</code>），逐层拆解从网络入口到 GPU Kernel 发射的完整调度链路。</p>
+<div class="guide-hero-grid">
+<div class="guide-card accent-blue"><h4>01 · 异步 HTTP 与 SSE 流式并发</h4>
+    <p>基于 FastAPI + ZMQ 隔离网络 I/O 与 GPU 计算；通过 <code>uid</code>、<code>ack_map</code> 与 <code>asyncio.Event</code> 实现单通道结果分发与协作式取消。</p></div>
+<div class="guide-card accent-green"><h4>02 · Continuous Batching 与分块 Prefill</h4>
+    <p>在每个前向迭代边界动态增删请求；以请求槽位、KV 保守预留和 <code>max_extend_tokens</code> 预算协同约束准入。</p></div>
+<div class="guide-card accent-amber"><h4>03 · Overlap Scheduling（零气泡调度）</h4>
+    <p>双 CUDA Stream + 设备端 <code>token_pool</code> 闭环，让第 $t+1$ 步 CPU 调度与第 $t$ 步 GPU 前向完全重叠。</p></div>
+<div class="guide-card accent-red"><h4>04 · CUDA Graph 捕获与重放</h4>
+    <p>预捕获离散 <code>bs</code> 档位的 Decode 静态计算图，配合 <code>dummy_req</code> 填充与共享内存池，将百余次 Kernel Launch 压缩为单次调用。</p></div>
+</div>
+<hr>
+<h2 id="01-异步-http-服务并发隔离与-sse-流式响应"><span class="step-badge">01</span> 异步 HTTP 服务、并发隔离与 SSE 流式响应</h2>
+<h3 id="11-服务边界与-openai-风格协议契约">1.1 服务边界与 OpenAI 风格协议契约</h3>
+<p>在本地 Python 脚本中调用 <code>generate()</code> 时，调用方与模型对象位于同一进程空间；而在生产部署中，前端网页、移动客户端或上游业务服务通常与 GPU 推理节点跨进程、跨机器隔离。将推理引擎封装为常驻 <strong>HTTP 服务端</strong> 后，权重只需在 GPU 节点加载一次，多个客户端通过标准应用层协议共享同一实例。</p>
+<p>以 <code>mini-sglang</code> 暴露的 <code>POST /v1/chat/completions</code> 为例，外部 HTTP 请求体由 Pydantic 模型 <code>OpenAICompletionRequest</code>（位于 <code>python/minisgl/server/api_server.py</code>）校验并解析为强类型对象：</p>
+<pre><code class="hljs language-http"><span class="hljs-keyword">POST</span> <span class="hljs-string">/v1/chat/completions</span> <span class="hljs-meta">HTTP/1.1</span>
+<span class="hljs-attribute">Host</span><span class="hljs-punctuation">: </span>localhost:1919
+<span class="hljs-attribute">Content-Type</span><span class="hljs-punctuation">: </span>application/json
+
+<span class="language-json"><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;model&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;Qwen/Qwen3-0.6B&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;messages&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span>
+    <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;role&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;user&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;content&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;什么是 KV Cache？&quot;</span><span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;max_tokens&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">128</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;stream&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-literal"><span class="hljs-keyword">false</span></span>
+<span class="hljs-punctuation">}</span>
+</span></code></pre>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>请求体字段</th>
+<th>类型与默认值</th>
+<th>系统层语义与教学版边界说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>model</code></td>
+<td><code>str</code></td>
+<td>客户端声明的目标模型名称；当前 <code>mini-sglang</code> 不会据此动态切换已加载权重</td>
+</tr>
+<tr>
+<td><code>messages</code> / <code>prompt</code></td>
+<td><code>list[Message]</code> / <code>str</code></td>
+<td>对话列表（含 <code>system</code>/<code>user</code>/<code>assistant</code> 的 <code>role</code> 与 <code>content</code>）或原始文本；多轮对话需由客户端携带完整历史</td>
+</tr>
+<tr>
+<td><code>max_tokens</code></td>
+<td><code>int = 16</code></td>
+<td>本次允许生成的最大 <strong>token 数量</strong>上限（非字符数），调度器还会按模型最大上下文长度对其进行截断</td>
+</tr>
+<tr>
+<td><code>stream</code></td>
+<td><code>bool = False</code></td>
+<td>仅决定响应传输模式（单次 JSON 返回 vs SSE 逐段推送），<strong>不改变模型前向计算次数</strong></td>
+</tr>
+<tr>
+<td><code>temperature</code> / <code>top_k</code> / <code>top_p</code> / <code>ignore_eos</code></td>
+<td>采样参数</td>
+<td>直接封装进内部 <code>SamplingParams</code>；<code>n</code>、<code>stop</code>、惩罚项等字段在教学版中仅作接口占位，尚未接入后端</td>
+</tr>
+</tbody>
+</table></div>
+<p>一条 HTTP 请求从进入系统到返回文本，在 <code>mini-sglang</code> 中横跨 7 个明确分工的逻辑阶段：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>负责组件</th>
+<th>核心职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. 发出请求</td>
+<td>Client</td>
+<td>组装对话历史与采样参数，发起 HTTP POST 请求</td>
+</tr>
+<tr>
+<td>2. 接收与校验</td>
+<td>API Server (<code>server/api_server.py</code>)</td>
+<td>Pydantic 校验、分配进程内 <code>uid</code>、初始化结果缓冲区与唤醒事件</td>
+</tr>
+<tr>
+<td>3. 文本编码</td>
+<td>Tokenizer Worker (<code>tokenizer/server.py</code>)</td>
+<td>应用 Chat Template 并将文本编码为 <code>input_ids</code></td>
+</tr>
+<tr>
+<td>4. 排队与调度</td>
+<td>Scheduler (<code>scheduler/scheduler.py</code>)</td>
+<td>准入控制、动态组批（Prefill / Decode）、页表与 KV 生命周期管理</td>
+</tr>
+<tr>
+<td>5. 模型执行</td>
+<td>Engine (<code>engine/engine.py</code>)</td>
+<td>执行模型前向计算与 GPU 采样，输出下一 token</td>
+</tr>
+<tr>
+<td>6. 增量解码</td>
+<td>Detokenizer</td>
+<td>将离散 token ID 增量还原为合法 UTF-8 文本片段，返回 <code>UserReply</code></td>
+</tr>
+<tr>
+<td>7. 响应交付</td>
+<td>API Server -&gt; Client</td>
+<td>按 <code>uid</code> 唤醒对应 HTTP 协程，拼接 JSON 或推送 SSE chunk</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="12-并发并行与批处理的本质区分">1.2 并发、并行与批处理的本质区分</h3>
+<p>在系统分析中，必须严格区分 <strong>HTTP 并发</strong>、<strong>硬件并行</strong> 与 <strong>后端批处理</strong> 三个正交维度：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>概念</th>
+<th>关注的系统问题</th>
+<th>在推理引擎中的典型表现</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>并发（Concurrency）</strong></td>
+<td>单个入口能否同时管理多个未完成任务的生命周期</td>
+<td>请求 A 等待 GPU 生成期间，API Server 事件循环继续接收并解析请求 B</td>
+</tr>
+<tr>
+<td><strong>并行（Parallelism）</strong></td>
+<td>多个计算任务是否在同一物理时刻同时执行</td>
+<td>API Server、Tokenizer 与 Scheduler 运行在不同 CPU 进程；多张 GPU 通过 TP 同时算同一层</td>
+</tr>
+<tr>
+<td><strong>批处理（Batching）</strong></td>
+<td>能否将多条独立请求打包进同一次矩阵前向计算</td>
+<td>Scheduler 将 A、B 的有效 token 拼接为单个张量送入 Engine，分摊权重访存开销</td>
+</tr>
+</tbody>
+</table></div>
+<div class="intuition-box"><p class="box-label">核心机制：<code>async def</code> 不会自动消除阻塞</p>
+将同步阻塞的推理函数直接放进 FastAPI 的 `async def` 路由中，由于函数体内没有任何 `await` 挂起点，CPU 线程会被长耗时计算独占，导致整个事件循环卡死、新连接无法建立。`mini-sglang` 的解耦策略是：API Server 仅负责轻量级协议解析，通过异步 ZMQ 通道（`ZmqAsyncPushQueue` / `ZmqAsyncPullQueue`）将 `TokenizeMsg` 发往独立后端进程；请求协程随后在 `await` 上挂起并让出事件循环，由多进程架构真正隔离网络 I/O 与 GPU 计算。</div>
+<h3 id="13-基于-uid-的共享通道分发与请求隔离">1.3 基于 <code>uid</code> 的共享通道分发与请求隔离</h3>
+<p>多个并发客户端共享同一条来自 Detokenizer 的 ZMQ 接收通道。由于各请求生成速率不同，返回给 API Server 的 <code>UserReply</code>（包含 <code>uid</code>、<code>incremental_output</code> 与 <code>finished</code>）在时间上是交错到达的（例如 <code>A1 → B1 → B2 → A2</code>）。</p>
+<p>为保证请求严格隔离且避免多线程抢锁，<code>FrontendManager</code> 采用 <strong>“单共享生产者协程 + 多请求消费者协程”</strong> 模型，按进程内递增 <code>uid</code> 维护两张映射表：</p>
+<ul>
+<li><code>ack_map: Dict[int, List[UserReply]]</code>：存放已到达但尚未被对应请求取走的增量回复（数据缓冲区）。</li>
+<li><code>event_map: Dict[int, asyncio.Event]</code>：用于在有新回复写入时唤醒挂起中的请求协程（异步通知标志）。</li>
+</ul>
+<p>两者职责互补，缺一不可：<code>asyncio.Event</code> 本身不携带数据载荷，且连续多次 <code>set()</code> 会合并为一次唤醒；<code>list</code> 负责无损暂存全部到达的消息，但无法主动唤醒睡眠中的协程。</p>
+<figure class="book-figure"><img src="../assets/images/part2/5-1-%E8%AF%B7%E6%B1%82%E7%BC%93%E5%86%B2%E4%B8%8E%E4%BA%8B%E4%BB%B6%E5%94%A4%E9%86%92.svg" alt="图 5.1 共享结果通道、请求缓冲与事件唤醒（蓝色实线为 ZMQ/进程内数据传递，橙色虚线为 asyncio.Event 唤醒通知）" loading="lazy" /><figcaption>图 5.1 共享结果通道、请求缓冲与事件唤醒（蓝色实线为 ZMQ/进程内数据传递，橙色虚线为 asyncio.Event 唤醒通知）</figcaption></figure>
+<p>在消费者方法 <code>wait_for_ack(uid)</code> 中，读取序列严格遵循 <strong><code>wait → clear → 原子替换列表 → 逐条 yield</code></strong>：</p>
+<ol>
+<li><code>await event.wait()</code>：无数据时挂起，让出事件循环给其他并发连接。</li>
+<li><code>event.clear()</code>：重置通知标志，准备接收后续到达的新唤醒。</li>
+<li><code>pending = self.ack_map[uid]; self.ack_map[uid] = []</code>：接管当前缓冲列表并立即换入新空列表。由于第 2 步到第 3 步之间<strong>不存在任何 <code>await</code></strong>，单线程事件循环保证了 <code>listen</code> 协程绝不会在这几行之间插入执行，因此零竞态、不丢消息。</li>
+<li><code>for ack in pending: yield ack</code>：逐条交付数据；即使交付过程中因网络写缓冲触发 <code>await</code> 让出执行权，新到达的回复也会安全写入新列表并重新 <code>set()</code> 事件，供下一轮循环消费。</li>
+</ol>
+<h3 id="14-流式sse与非流式响应对比">1.4 流式（SSE）与非流式响应对比</h3>
+<p>后端逐 token 产生 <code>UserReply</code> 后，API Server 根据 <code>req.stream</code> 走不同交付分支：</p>
+<ul>
+<li><strong>非流式（<code>stream=false</code>）</strong>：在 <code>v1_completions</code> 中通过 <code>async for ack in state.wait_for_ack(uid)</code> 持续拼接 <code>full_content</code>，收到 <code>finished=True</code> 后一次性返回完整 JSON。等待期间协程仍处于异步挂起状态，<strong>不会阻塞其他请求</strong>。</li>
+<li><strong>流式（<code>stream=true</code>）</strong>：返回 <code>StreamingResponse(..., media_type=&quot;text/event-stream&quot;)</code>，基于 <strong>SSE（Server-Sent Events）</strong> 保持长连接单向推送增量事件。每条事件以 <code>data:</code> 开头、空行 <code>\n\n</code> 分隔；首个数据块附带 <code>delta.role = &quot;assistant&quot;</code>，末尾依次发送 <code>finish_reason = &quot;stop&quot;</code> 与约定终止符 <code>data: [DONE]\n\n</code>。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part2/5-2-%E6%B5%81%E5%BC%8F%E4%B8%8E%E9%9D%9E%E6%B5%81%E5%BC%8F%E5%93%8D%E5%BA%94%E6%97%B6%E9%97%B4%E7%BA%BF.png" alt="图 5.2 非流式响应与流式（SSE）响应的时间线对比：流式显著缩短用户看到首段文本的等待时间，但不减少总生成轮次" loading="lazy" /><figcaption>图 5.2 非流式响应与流式（SSE）响应的时间线对比：流式显著缩短用户看到首段文本的等待时间，但不减少总生成轮次</figcaption></figure>
+<blockquote>
+<p><strong>工程细节</strong>：一条 SSE 事件既不一定严格对应一个 token（多字节 UTF-8 字符或 BPE 片段需在 Detokenizer 缓冲对齐），也不一定对应单个 TCP 数据包。客户端必须按 SSE 事件分隔符（空行）解析，而不能假设单次 <code>recv()</code> 恰好读到一条完整事件。</p>
+</blockquote>
+<h3 id="15-协作式取消清理缺口与背压">1.5 协作式取消、清理缺口与背压</h3>
+<p>当用户中途关闭网页或点击停止时，仅断开 TCP 连接并不会让后端 GPU 自动停止推理——若不通知调度器，该请求将继续占用请求槽位与 KV Cache 直到生成 <code>max_tokens</code>。</p>
+<p><code>mini-sglang</code> 在流式路径实现了 <strong>协作式取消（Cooperative Cancellation）</strong> 链路：</p>
+<pre><code class="hljs language-text">客户端断开 / 连接取消
+  → stream_with_cancellation 检测到 request.is_disconnected() 或捕获 asyncio.CancelledError
+  → 派生后台任务 abort_user(uid)：等待 0.1s，删除 ack_map/event_map 表项，发送 AbortMsg(uid)
+  → Tokenizer Worker 将 AbortMsg 转换为 AbortBackendMsg(uid) 转发至 Scheduler
+  → Scheduler._process_one_msg 依次在 prefill_manager / decode_manager 中移除该请求并调用 _free_req_resources
+</code></pre>
+<p>由于取消消息需跨越 ZMQ 队列与调度周期，且已发射至 GPU 的 CUDA Kernel 无法在执行中途硬中断，“用户点击停止”与“后端资源回收完成”之间必然存在延迟。对于取消后仍滞后抵达 API Server 的 <code>UserReply</code>，<code>listen</code> 协程检查到 <code>msg.uid not in self.ack_map</code> 会直接安全丢弃。</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>教学版 <code>mini-sglang</code> 现存清理缺口</h4>
+    <ul>
+      <li><strong>生成器尾部清理跳过</strong>：<code>wait_for_ack</code> 将 <code>del ack_map[uid]</code> 写在 <code>while</code> 循环之后，但调用方收到 <code>ack.finished</code> 后立即 <code>break</code>，异步生成器停在 <code>yield</code> 处未执行尾部语句（生产代码应使用 <code>try/finally</code>）。</li>
+      <li><strong>非流式未监听断连</strong>：非流式分支未包装 <code>stream_with_cancellation</code>，客户端提前断开时后端会继续算完。</li>
+      <li><strong>Detokenizer 状态残留</strong>：Tokenizer 仅向 Scheduler 转发 <code>AbortBackendMsg</code>，未同步清理 <code>DetokenizeManager</code> 内的增量解码状态。</li>
+      <li><strong>异常路径静默挂起</strong>：当输入超过 <code>max_seq_len</code> 时，Scheduler 仅打日志丢弃请求而不回传错误包，导致前端 HTTP 协程永久等待。</li>
+    </ul></div>
+<div class="compare-card"><h4>慢客户端与背压（Backpressure）问题</h4>
+    <ul>
+      <li>当后端生成速率长期高于客户端读取速率时，<code>StreamingResponse</code> 的网络写入会变慢，但独立的 <code>listen</code> 协程仍持续从 ZMQ 拉取结果追加进 <code>ack_map[uid]</code>。</li>
+      <li>当前实现未将前端消费阻塞反馈给 Scheduler（缺少端到端背压）。在高并发长输出场景下，未消费缓冲可能引起 API Server 内存膨胀。</li>
+      <li>生产级推理网关通常需叠加：单连接有界队列、写超时断连触发 <code>AbortMsg</code>、以及统一的错误码回报协议。</li>
+    </ul></div>
+</div>
+<details class="problem-details"><summary>点击展开完整源码分析：server/api_server.py 并发状态、SSE 编码与取消主路径</summary><div class="details-body"><pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/server/api_server.py (核心逻辑节选)</span>
+<span class="hljs-meta">@dataclass</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">FrontendManager</span>:
+    config: ServerArgs
+    send_tokenizer: ZmqAsyncPushQueue[BaseTokenizerMsg]
+    recv_tokenizer: ZmqAsyncPullQueue[BaseFrontendMsg]
+    uid_counter: <span class="hljs-built_in">int</span> = <span class="hljs-number">0</span>
+    initialized: <span class="hljs-built_in">bool</span> = <span class="hljs-literal">False</span>
+    ack_map: <span class="hljs-type">Dict</span>[<span class="hljs-built_in">int</span>, <span class="hljs-type">List</span>[UserReply]] = field(default_factory=<span class="hljs-built_in">dict</span>)
+    event_map: <span class="hljs-type">Dict</span>[<span class="hljs-built_in">int</span>, asyncio.Event] = field(default_factory=<span class="hljs-built_in">dict</span>)
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">new_user</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>:
+        uid = <span class="hljs-variable language_">self</span>.uid_counter
+        <span class="hljs-variable language_">self</span>.uid_counter += <span class="hljs-number">1</span>
+        <span class="hljs-variable language_">self</span>.ack_map[uid] = []
+        <span class="hljs-variable language_">self</span>.event_map[uid] = asyncio.Event()
+        <span class="hljs-keyword">return</span> uid
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">listen</span>(<span class="hljs-params">self</span>):
+        <span class="hljs-keyword">while</span> <span class="hljs-literal">True</span>:
+            msg = <span class="hljs-keyword">await</span> <span class="hljs-variable language_">self</span>.recv_tokenizer.get()
+            <span class="hljs-keyword">for</span> msg <span class="hljs-keyword">in</span> _unwrap_msg(msg):
+                <span class="hljs-keyword">if</span> msg.uid <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.ack_map:  <span class="hljs-comment"># 丢弃已取消请求的迟到回复</span>
+                    <span class="hljs-keyword">continue</span>
+                <span class="hljs-variable language_">self</span>.ack_map[msg.uid].append(msg)
+                <span class="hljs-variable language_">self</span>.event_map[msg.uid].<span class="hljs-built_in">set</span>()
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">wait_for_ack</span>(<span class="hljs-params">self, uid: <span class="hljs-built_in">int</span></span>):
+        event = <span class="hljs-variable language_">self</span>.event_map[uid]
+        <span class="hljs-keyword">while</span> <span class="hljs-literal">True</span>:
+            <span class="hljs-keyword">await</span> event.wait()
+            event.clear()
+            pending = <span class="hljs-variable language_">self</span>.ack_map[uid]
+            <span class="hljs-variable language_">self</span>.ack_map[uid] = []  <span class="hljs-comment"># 无 await 原子切换，避免与 listen 竞态</span>
+            ack = <span class="hljs-literal">None</span>
+            <span class="hljs-keyword">for</span> ack <span class="hljs-keyword">in</span> pending:
+                <span class="hljs-keyword">yield</span> ack
+            <span class="hljs-keyword">if</span> ack <span class="hljs-keyword">and</span> ack.finished:
+                <span class="hljs-keyword">break</span>
+        <span class="hljs-comment"># 注意：调用方若在收到 finished 后提前 break，以下两行不会被执行！</span>
+        <span class="hljs-keyword">del</span> <span class="hljs-variable language_">self</span>.ack_map[uid]
+        <span class="hljs-keyword">del</span> <span class="hljs-variable language_">self</span>.event_map[uid]
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">stream_with_cancellation</span>(<span class="hljs-params">self, generator, request: Request, uid: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-keyword">try</span>:
+            <span class="hljs-keyword">async</span> <span class="hljs-keyword">for</span> chunk <span class="hljs-keyword">in</span> generator:
+                <span class="hljs-keyword">if</span> <span class="hljs-keyword">await</span> request.is_disconnected():
+                    <span class="hljs-keyword">raise</span> asyncio.CancelledError
+                <span class="hljs-keyword">yield</span> chunk
+        <span class="hljs-keyword">except</span> asyncio.CancelledError:
+            asyncio.create_task(<span class="hljs-variable language_">self</span>.abort_user(uid))
+            <span class="hljs-keyword">raise</span>
+
+    <span class="hljs-keyword">async</span> <span class="hljs-keyword">def</span> <span class="hljs-title function_">abort_user</span>(<span class="hljs-params">self, uid: <span class="hljs-built_in">int</span></span>):
+        <span class="hljs-keyword">await</span> asyncio.sleep(<span class="hljs-number">0.1</span>)
+        <span class="hljs-variable language_">self</span>.ack_map.pop(uid, <span class="hljs-literal">None</span>)
+        <span class="hljs-variable language_">self</span>.event_map.pop(uid, <span class="hljs-literal">None</span>)
+        <span class="hljs-keyword">await</span> <span class="hljs-variable language_">self</span>.send_one(AbortMsg(uid=uid))
+</code></pre>
+</div></details>
+<hr>
+<h2 id="02-静态批处理的困局与变长打包ragged-batching"><span class="step-badge">02</span> 静态批处理的困局与变长打包（Ragged Batching）</h2>
+<h3 id="21-batching-如何拉升-decode-阶段的算术强度">2.1 Batching 如何拉升 Decode 阶段的算术强度</h3>
+<p>HTTP 并发只解决了“同时接住多条请求”，要让 GPU 算力真正提升，必须将多条请求合并到同一次前向计算中。以单层线性投影 $Y = X W$（权重 $W \in \mathbb{R}^{d_{\text{in}} \times d_{\text{out}}}$，精度为 FP16/BF16，每元素 2 Bytes）为例，对比单条 Decode 与 $B$ 条 Decode 合批的计算量（FLOPs）与 HBM 权重访存量：</p>
+<div class="formula-card"><p class="box-label">公式推导：Batch Size 与线性层算术强度（Arithmetic Intensity）</p>
+<p>对于批量大小为 $B$ 的 Decode 输入 $X \in \mathbb{R}^{B \times d_{\text{in}}}$：</p>
+<p>\[
+\text{FLOPs}(B) = 2 B \cdot d_{\text{in}} \cdot d_{\text{out}}
+\]</p>
+<p>在权重占主导的 Decode 阶段（$B \ll d_{\text{in}}, d_{\text{out}}$），HBM 读写字节数近似由加载一次权重矩阵 $W$ 决定：</p>
+<p>\[
+\text{Bytes}(B) \approx 2 \cdot (d_{\text{in}} d_{\text{out}} + B d_{\text{in}} + B d_{\text{out}}) \approx 2 d_{\text{in}} d_{\text{out}}
+\]</p>
+<p>因此，该线性层的算术强度近似随 $B$ 线性增长：</p>
+<p>\[
+\text{AI}(B) = \frac{\text{FLOPs}(B)}{\text{Bytes}(B)} \approx \frac{2 B d_{\text{in}} d_{\text{out}}}{2 d_{\text{in}} d_{\text{out}}} = B \quad (\text{FLOPs / Byte})
+\]</p>
+</div>
+<p>当 $B = 1$ 时，算术强度仅约 $1\text{ FLOP/Byte}$，远低于现代 GPU（如 H100/A100 的数百 FLOP/Byte）的 Roofline 拐点，完全受限于 HBM 带宽（Memory-bound）；增大 $B$ 让 CUDA GEMM 内核得以在片上 SRAM/寄存器中复用权重分块，并把前向中数十个算子的发射开销分摊给 $B$ 条请求，从而成倍拉高系统总吞吐。</p>
+<h3 id="22-静态批处理static-batching的长尾空转">2.2 静态批处理（Static Batching）的长尾空转</h3>
+<p>最朴素的合批策略是 <strong>静态批处理</strong>：凑齐一组请求组成固定批次，直到整批中<strong>输出最长</strong>的那条请求完全生成结束，才释放该批次并接纳下一批新请求。</p>
+<p>假设 A、B 已完成 Prefill，接下来分别需要 1 轮与 4 轮 Decode，而 C 在第 1 轮时已经到达且资源充足：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Decode 轮次</th>
+<th>请求 A</th>
+<th>请求 B</th>
+<th>请求 C</th>
+<th>硬件槽位利用率状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>生成后结束</td>
+<td>继续生成</td>
+<td>等待</td>
+<td>满载（2/2）</td>
+</tr>
+<tr>
+<td>2</td>
+<td>已结束（空转）</td>
+<td>继续生成</td>
+<td>等待</td>
+<td>半载（1/2），C 被迫阻塞</td>
+</tr>
+<tr>
+<td>3</td>
+<td>已结束（空转）</td>
+<td>继续生成</td>
+<td>等待</td>
+<td>半载（1/2），C 被迫阻塞</td>
+</tr>
+<tr>
+<td>4</td>
+<td>已结束（空转）</td>
+<td>生成后结束</td>
+<td>等待</td>
+<td>半载（1/2），C 被迫阻塞</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/part2/6-1-%E5%9B%BA%E5%AE%9A%E6%89%B9%E5%A4%84%E7%90%86%E4%B8%AD%E7%9A%84%E7%AD%89%E5%BE%85.png" alt="图 6.1 固定批处理中的槽位空转：A 在第 1 轮结束后，新到达的 C 仍被迫等待同批的长请求 B 完全结束" loading="lazy" /><figcaption>图 6.1 固定批处理中的槽位空转：A 在第 1 轮结束后，新到达的 C 仍被迫等待同批的长请求 B 完全结束</figcaption></figure>
+<p>LLM 生成任务的 Prompt 长度与实际输出长度（受不可预测的 EOS 控制）方差极大，无法在运行前把恰好同时结束的请求凑成一组。即使实现层面跳过已结束请求 A 的矩阵行，只要调度协议不允许 C 在中途补位，剩余轮次仍会退化为小 batch 执行，白白浪费合批机会。</p>
+<h3 id="23-变长输入打包ragged-unpadded-batching">2.3 变长输入打包（Ragged / Unpadded Batching）</h3>
+<p>不同请求不仅结束时间不同，输入长度也各异。传统做法会把短序列末尾补零（Padding）对齐到最长序列，造成大量无效计算。<code>mini-sglang</code> 与生产级 SGLang 均采用 <strong>变长无填充打包（Ragged Batching）</strong>：将本轮所有请求的有效 token 直接展平拼接为一维序列。</p>
+<p>例如 A、B、C 无前缀缓存命中，输入分别为 <code>[123, 456, 789]</code>、<code>[321, 654]</code>、<code>[987]</code>：</p>
+<pre><code class="hljs language-text">input_ids = [123, 456, 789, 321, 654, 987]   # 形状 [6]
+Embedding / RMSNorm / QKV / FFN 线性层输入：  # 形状 [6, d_model]，零 Padding 浪费
+</code></pre>
+<p>按多头拆分后，$Q \in \mathbb{R}^{6 \times H_q \times D}$，$K, V \in \mathbb{R}^{6 \times H_{kv} \times D}$。施加 RoPE 位置编码后，各 token 的新 $K, V$ 按各自的页表位置写入公共 KV Cache 池。在 Attention 算子内部，后端依据 <code>cu_seqlens</code>（请求累积长度边界）与缓存索引，在逻辑上施加 <strong>块对角因果掩码（Block-Diagonal Causal Mask）</strong>——既保证单请求内部满足下三角因果可见，又严格阻断跨请求的注意力泄露，且无需在显存中实体化完整的 $[6, 6]$ 掩码矩阵：</p>
+<figure class="book-figure"><img src="../assets/images/part2/6-2-Prefill%E6%89%B9%E5%A4%84%E7%90%86%E4%B8%8E%E6%B3%A8%E6%84%8F%E5%8A%9B%E6%8E%A9%E7%A0%81.png" alt="图 6.2 Prefill 变长输入打包与块对角逻辑注意力掩码：所有有效 token 展平共享线性计算，Attention 层按请求边界隔离上下文" loading="lazy" /><figcaption>图 6.2 Prefill 变长输入打包与块对角逻辑注意力掩码：所有有效 token 展平共享线性计算，Attention 层按请求边界隔离上下文</figcaption></figure>
+<p>进入 Decode 阶段后，每条请求每步仅贡献 1 个新 token，三条请求的打包输入自然为 <code>[3, d_model]</code>。Paged Attention 算子读取三条请求各自的历史 KV（即便长度分别为 3、2、1 且物理页分散），输出 <code>[3, H_q, D]</code>，再经合并与输出投影还原为 <code>[3, d_model]</code>。</p>
+<hr>
+<h2 id="03-continuous-batching迭代级调度与状态机"><span class="step-badge">03</span> Continuous Batching：迭代级调度与状态机</h2>
+<h3 id="31-从请求级切换到迭代级iteration-level-scheduling">3.1 从请求级切换到迭代级（Iteration-Level Scheduling）</h3>
+<p><strong>Continuous Batching（连续批处理）</strong> 的本质是将 batch 成员的调度粒度从“整条请求结束”细化到 <strong>“单次模型前向迭代（Iteration）之间”</strong>。每一轮前向结束后，调度器立刻剔除已达 EOS 或 <code>max_tokens</code> 的请求、回收其资源，并在下一轮前向开始前将等待队列中的新请求无缝补入。</p>
+<p>需要注意两个常见误区：</p>
+<ol>
+<li>“连续”并非指往正在 GPU 上执行的 CUDA Kernel 中途动态塞入数据，而是指在相邻两次前向边界上动态重组 batch 成员。</li>
+<li>它不改变单条请求的严格自回归依赖（第 $k+1$ 个 token 仍依赖第 $k$ 个 token 的输出），改变的是“下一次迭代与谁同批计算”。</li>
+</ol>
+<h3 id="32-端到端调度轨迹手算a-b-c-三请求案例">3.2 端到端调度轨迹手算（A / B / C 三请求案例）</h3>
+<p>沿用 <code>mini-sglang</code> 规则：<strong>系统共 2 个请求槽位、KV 充足、无前缀命中、每轮只执行 Prefill 或 Decode 之一、且能组出 Prefill 时优先执行 Prefill</strong>。设 A、B、C 分别需生成 2、5、2 个 token（含 Prefill 末尾采样的第 1 个 token），均无提前 EOS，C 在第 0 轮结束后到达：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>轮次</th>
+<th>本轮执行的 Batch</th>
+<th>轮末累计输出（A / B / C）</th>
+<th>调度决策与状态变迁</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>Prefill: [A, B]</code></td>
+<td>1 / 1 / 0</td>
+<td>A、B 占满 2 个槽位，各自产生首 token 并转入 Decode 集合；随后 C 到达</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>Decode: [A, B]</code></td>
+<td>2 / 2 / 0</td>
+<td>C 虽在等待但无空闲槽位，继续 Decode；轮末 A 达到 2 token 结束，释放槽位</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>Prefill: [C]</code></td>
+<td>2 / 2 / 1</td>
+<td>C 立即补位占用 A 归还的槽位执行 Prefill；B 留在 Decode 集合暂停一轮</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>Decode: [B, C]</code></td>
+<td>2 / 3 / 2</td>
+<td>B 与 C 合批 Decode；轮末 C 达到 2 token 结束并释放资源</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>Decode: [B]</code></td>
+<td>2 / 4 / 2</td>
+<td>仅剩 B，继续推进</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>Decode: [B]</code></td>
+<td>2 / 5 / 2</td>
+<td>B 生成完毕，系统进入空闲态</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/part2/6-3-%E8%BF%9E%E7%BB%AD%E6%89%B9%E5%A4%84%E7%90%86%E8%B0%83%E5%BA%A6%E6%97%B6%E9%97%B4%E7%BA%BF.png" alt="图 6.3 连续批处理调度时间线：第 1 轮 A 结束归还槽位后，第 2 轮 C 无需等待 B 结束即可立即接入执行 Prefill" loading="lazy" /><figcaption>图 6.3 连续批处理调度时间线：第 1 轮 A 结束归还槽位后，第 2 轮 C 无需等待 B 结束即可立即接入执行 Prefill</figcaption></figure>
+<h3 id="33-调度器三大核心状态与主循环">3.3 调度器三大核心状态与主循环</h3>
+<p>为了支持每一轮动态组批，<code>mini-sglang</code> 的 <code>Scheduler</code>（<code>python/minisgl/scheduler/scheduler.py</code>）将活跃请求拆分为两个请求池和一个临时执行批次：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>状态对象</th>
+<th>源码位置</th>
+<th>职责与生命周期语义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>等待队列</strong></td>
+<td><code>PrefillManager.pending_list</code></td>
+<td>按 FIFO 顺序存放尚未完成 Prompt 计算的新请求（及未完成分块 Prefill 的续块请求）</td>
+</tr>
+<tr>
+<td><strong>Decode 运行集合</strong></td>
+<td><code>DecodeManager.running_reqs</code></td>
+<td>存放已完成全部 Prompt Prefill、尚有生成余量的活跃请求集合；组批时按 <code>uid</code> 排序</td>
+</tr>
+<tr>
+<td><strong>本轮 Batch</strong></td>
+<td><code>Batch(reqs, phase)</code></td>
+<td>当前迭代提交给 <code>Engine</code> 执行的请求列表，附带阶段标识 `phase=&quot;prefill&quot;</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/part2/6-4-Prefill%E4%B8%8EDecode%E8%AF%B7%E6%B1%82%E6%B1%A0%E8%B0%83%E5%BA%A6.png" alt="图 6.4 Prefill 等待池与 Decode 运行池共用调度选择器与执行管线：本轮选中 C 执行 Prefill 时，B 仍安全保留在运行池中" loading="lazy" /><figcaption>图 6.4 Prefill 等待池与 Decode 运行池共用调度选择器与执行管线：本轮选中 C 执行 Prefill 时，B 仍安全保留在运行池中</figcaption></figure>
+<p>我们先看同步执行版本 <code>Scheduler.normal_loop</code> 的四步闭环（禁用 Overlap 时启用，便于理解核心逻辑）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/scheduler/scheduler.py: Scheduler.normal_loop</span>
+blocking = <span class="hljs-keyword">not</span> (<span class="hljs-variable language_">self</span>.prefill_manager.runnable <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.decode_manager.runnable)
+<span class="hljs-keyword">for</span> msg <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.receive_msg(blocking=blocking):
+    <span class="hljs-variable language_">self</span>._process_one_msg(msg)
+
+forward_input = <span class="hljs-variable language_">self</span>._schedule_next_batch()
+ongoing_data = <span class="hljs-literal">None</span>
+<span class="hljs-keyword">if</span> forward_input <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+    ongoing_data = (forward_input, <span class="hljs-variable language_">self</span>._forward(forward_input))
+
+<span class="hljs-variable language_">self</span>._process_last_data(ongoing_data)
+</code></pre>
+<ol>
+<li><strong>条件阻塞收消息</strong>：仅当两个请求池都为空（系统完全空闲）时才 <code>blocking=True</code> 休眠等待；只要还有可算工作，就非阻塞批量排空 ZMQ 队列中已到达的所有 <code>UserMsg</code> / <code>AbortBackendMsg</code>，绝不人为等待“凑满 batch”。</li>
+<li><strong>阶段选择与元数据准备（<code>_schedule_next_batch</code>）</strong>：<pre><code class="hljs language-python">batch = (
+    <span class="hljs-variable language_">self</span>.prefill_manager.schedule_next_batch(<span class="hljs-variable language_">self</span>.prefill_budget)
+    <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.decode_manager.schedule_next_batch()
+)
+<span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>._prepare_batch(batch) <span class="hljs-keyword">if</span> batch <span class="hljs-keyword">else</span> <span class="hljs-literal">None</span>
+</code></pre>
+Python 短路 <code>or</code> 编码了 <strong>Prefill 优先</strong> 策略：能组出合法 Prefill batch 就先执行 Prefill；若等待队列为空、或<strong>队列非空但槽位/KV 资源不足</strong>导致返回 <code>None</code>，则自然回退执行 Decode。随后 <code>_prepare_batch</code> 依次完成 CUDA Graph 填充、分页 KV 分配、位置张量与页表映射构造及 Attention 元信息准备。</li>
+<li><strong>模型前向与运行集更新（<code>_forward</code>）</strong>：执行 <code>engine.forward_batch</code>，随后调用 <code>decode_manager.filter_reqs(batch.reqs)</code> 将本轮已完成 Prefill 且 <code>req.can_decode</code> 为真的请求纳入运行集合。</li>
+<li><strong>结果回传与资源回收（<code>_process_last_data</code>）</strong>：等待采样结果从 GPU 拷回 CPU，更新宿主机 <code>input_ids</code>，依据 <code>not req.can_decode</code> 或 <code>next_token == eos_token_id</code>（非 <code>ignore_eos</code>）判定结束；对已结束请求移出 <code>DecodeManager</code> 并调用 <code>_free_req_resources</code> 归还请求表行与处理 KV 缓存，最后向 Detokenizer 发送 <code>DetokenizeMsg</code>。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/part2/6-5-%E8%B0%83%E5%BA%A6%E5%BE%AA%E7%8E%AF%E4%B8%8E%E8%AF%B7%E6%B1%82%E7%8A%B6%E6%80%81%E6%B5%81%E8%BD%AC.png" alt="图 6.5 调度器的一轮主循环与请求状态流转：消息接收入队、资源检查与组批、Engine 前向、结果判定与资源回收构成完整闭环" loading="lazy" /><figcaption>图 6.5 调度器的一轮主循环与请求状态流转：消息接收入队、资源检查与组批、Engine 前向、结果判定与资源回收构成完整闭环</figcaption></figure>
+<hr>
+<h2 id="04-准入控制chunked-prefill-与调度权衡"><span class="step-badge">04</span> 准入控制、Chunked Prefill 与调度权衡</h2>
+<h3 id="41-新请求准入的三项硬约束prefilladder">4.1 新请求准入的三项硬约束（<code>PrefillAdder</code>）</h3>
+<p>面对涌入等待队列的数十条请求，调度器绝不能无节制接纳。<code>PrefillAdder</code>（<code>python/minisgl/scheduler/prefill.py</code>）按 FIFO 顺序检查队首请求，必须同时通过<strong>三项独立资源约束</strong>（队首失败则立即 <code>break</code>，保证公平、不插队）：</p>
+<ol>
+<li><strong>请求槽位上限（<code>table_manager.available_size</code>）</strong>：
+<code>TableManager</code> 维护固定行数为 <code>max_running_req</code> 的请求表（<code>page_table</code> 与 <code>token_pool</code>），每条活跃请求独占一行 <code>table_idx</code>。无论 Prompt 是 100 还是 10,000 token，都占 1 个槽位。</li>
+<li><strong>KV Cache 保守容量预留（<code>cache_manager.available_size</code>）</strong>：
+必须保证既能放下新请求尚未缓存的 Prompt，又为<strong>新请求及所有正在 Decode 的旧请求</strong>后续可能生成的全部 token 留出足够显存，避免生成中途发生显存死锁（OOM）。</li>
+</ol>
+<div class="formula-card"><p class="box-label">公式推导：mini-sglang 准入 KV 容量保守校验</p>
+<p>设新请求总输入长度为 $L_{\text{in}}$，在前缀缓存树（Radix Cache）中命中的长度为 $L_{\text{cached}}$，最大允许输出长度为 $L_{\text{out}}$，则该请求自身的新增 token 预留估计为：</p>
+<p>\[
+\text{estimated\_len} = (L_{\text{in}} - L_{\text{cached}}) + L_{\text{out}}
+\]</p>
+<p>对于当前仍在 <code>DecodeManager.running_reqs</code> 中运行的旧请求集合 $\mathcal{R}$，考虑到分页 KV Cache 末尾可能存在未填满页的碎片边界（每条请求最多多预留 <code>page_size - 1</code> 个槽位），在途总预留量（<code>DecodeManager.inflight_tokens</code>）为：</p>
+<p>\[
+\text{reserved\_size}_0 = \sum_{r \in \mathcal{R}} r.\text{remain\_len} + (\text{page\_size} - 1) \cdot |\mathcal{R}|
+\]</p>
+<p>本轮每接纳一条新请求，都会把该请求的剩余输入与输出预留累加进 <code>self.reserved_size</code>。只有满足以下不等式时才允许分配：</p>
+<p>\[
+\text{estimated\_len} + \text{reserved\_size} \le \text{cache\_manager.available\_size}
+\]</p>
+</div>
+<blockquote>
+<p><strong>源码级防踩坑细节</strong>：在 <code>PrefillAdder._try_allocate_one</code> 中，校验通过后会调用 <code>self.cache_manager.lock(handle)</code> 锁定该请求命中的前缀缓存节点以防被驱逐；<strong>锁定后源码会立刻再检查一次相同的容量不等式</strong>！原因在于：此前 <code>available_size</code> 包含“当前未加锁、可随时按 LRU 驱逐回收的缓存页”，<code>lock(handle)</code> 可能把原本算作可驱逐的部分页变成了不可驱逐页，从而导致可用容量骤减。若二次检查失败，立即 <code>unlock(handle)</code> 并拒绝接入。</p>
+</blockquote>
+<ol start="3">
+<li><strong>单轮 Prefill 计算预算（<code>token_budget = config.max_extend_tokens</code>）</strong>：
+默认配置为 <code>max_extend_tokens = 8192</code>。该预算由同一 Prefill batch 内的所有请求共享：例如预算为 1024 时，第一条请求消耗 800 个未缓存 token，本轮留给第二条请求的只剩 224 个 token。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/part2/6-6-%E6%8E%A5%E5%85%A5%E6%A3%80%E6%9F%A5%E4%B8%8EKV%E5%AE%B9%E9%87%8F%E4%BC%B0%E8%AE%A1.png" alt="图 6.6 新请求准入前的三项资源检查与 KV 容量预留估算" loading="lazy" /><figcaption>图 6.6 新请求准入前的三项资源检查与 KV 容量预留估算</figcaption></figure>
+<h3 id="42-chunked-prefill分块-prefill实现机制">4.2 Chunked Prefill（分块 Prefill）实现机制</h3>
+<p>当单条长文档请求的未缓存输入长度超过单轮 <code>token_budget</code>（例如 2500 token，而预算为 1024）时，一次前向耗时过长不仅会拉爆显存峰值激活（Activation Memory），也会让所有其他请求陷入长停顿。</p>
+<p><code>PrefillAdder._add_one_req</code> 将长 Prompt 切分为连续块逐轮推进：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/scheduler/prefill.py: PrefillAdder._add_one_req (核心片段)</span>
+remain_len = pending_req.input_len - cached_len
+chunk_size = <span class="hljs-built_in">min</span>(<span class="hljs-variable language_">self</span>.token_budget, remain_len)
+is_chunked = chunk_size &lt; remain_len
+CLS = ChunkedReq <span class="hljs-keyword">if</span> is_chunked <span class="hljs-keyword">else</span> Req
+</code></pre>
+<ul>
+<li><strong>中间块（<code>ChunkedReq</code>）</strong>：重写 <code>can_decode -&gt; False</code>，因此不会被 <code>DecodeManager.filter_reqs</code> 收入 Decode 集合；在 <code>_process_last_data</code> 中遇到 <code>isinstance(req, ChunkedReq)</code> 会直接 <code>continue</code>，<strong>既不采样提交输出 token，也不向前端发送回复</strong>。该 <code>PendingReq</code> 会被放回 <code>pending_list</code> <strong>队首</strong>，下一轮从更新后的 <code>cached_len</code> 继续推进剩余块。</li>
+<li><strong>末尾块（普通 <code>Req</code>）</strong>：完成全部 Prompt 的 KV 填充，采样出首个回答 token，发往 Detokenizer 并进入 <code>DecodeManager.running_reqs</code>。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part2/6-7-%E5%88%86%E5%9D%97Prefill.png" alt="图 6.7 分块 Prefill：2500 个未缓存 token 在 1024 预算下分 3 轮（1024 + 1024 + 452）完成" loading="lazy" /><figcaption>图 6.7 分块 Prefill：2500 个未缓存 token 在 1024 预算下分 3 轮（1024 + 1024 + 452）完成</figcaption></figure>
+<h3 id="43-五条请求全链路调度推演ae">4.3 五条请求全链路调度推演（A～E）</h3>
+<p>综合请求槽位、Prefill 预算与动态运行集合，考察如下配置：<strong>最多同时接纳 2 条请求、每轮 Prefill 预算为 6 token、KV 充足、无前缀命中、Prefill 优先</strong>。五条请求的到达时机与执行需求如下：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>请求</th>
+<th>到达时机</th>
+<th style="text-align:right">输入 token 数</th>
+<th style="text-align:right">生成 token 数（含首字）</th>
+<th>所需前向轮数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>$t_0$</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">4</td>
+<td>1 次 Prefill + 3 次 Decode</td>
+</tr>
+<tr>
+<td>B</td>
+<td>$t_0 + 0.4$</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">2</td>
+<td>1 次 Prefill + 1 次 Decode</td>
+</tr>
+<tr>
+<td>C</td>
+<td>$t_1 + 0.4$</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">3</td>
+<td>1 次 Prefill + 2 次 Decode</td>
+</tr>
+<tr>
+<td>D</td>
+<td>$t_3 + 0.4$</td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">2</td>
+<td>1 次 Prefill + 1 次 Decode</td>
+</tr>
+<tr>
+<td>E</td>
+<td>$t_5 + 0.4$</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">4</td>
+<td>1 次 Prefill + 3 次 Decode</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/part2/6-8-%E4%BA%94%E6%9D%A1%E8%AF%B7%E6%B1%82%E7%9A%84%E8%BF%9E%E7%BB%AD%E6%89%B9%E5%A4%84%E7%90%86%E8%B0%83%E5%BA%A6.png" alt="图 6.8 五条请求（A～E）在 2 槽位、预算 6 条件下的连续批处理调度轨迹" loading="lazy" /><figcaption>图 6.8 五条请求（A～E）在 2 槽位、预算 6 条件下的连续批处理调度轨迹</figcaption></figure>
+<p>沿调度轴观察五个关键状态转折：</p>
+<ol>
+<li><strong>$t_0 \to t_2$</strong>：$t_0$ 仅 A 到达，立即 <code>Prefill[A]</code>；B 在中途到达无法插入已提交 batch，$t_1$ 尚有空槽且 Prefill 优先，执行 <code>Prefill[B]</code>（A 留在 Decode 运行池等待一轮）。</li>
+<li><strong>$t_2 \to t_3$</strong>：C 虽到达但 2 个槽位被 A、B 占满，无法组建 Prefill，调度器转向 <code>Decode[A, B]</code>；轮末 B 输出第 2 个 token 结束并释放槽位。</li>
+<li><strong>$t_3 \to t_6$</strong>：空出 1 个槽位立即执行 <code>Prefill[C]</code>，随后连续两轮 <code>Decode[A, C]</code>；期间 D、E 到达但槽位已满只能排队。$t_6$ 时 A、C 同时结束，2 个槽位全空。</li>
+<li><strong>$t_6 \to t_8$</strong>：D（4 token）与 E（2 token）合计 6 token 恰好不超预算，合批执行 <code>Prefill[D, E]</code>（这是因资源阻塞自然攒出的合批，而非刻意等待凑批）；随后 <code>Decode[D, E]</code>，轮末 D 结束。</li>
+<li><strong>$t_8 \to t_{10}$</strong>：运行池仅剩 E，连续两轮 <code>Decode[E]</code> 直至结束。</li>
+</ol>
+<h3 id="44-调度策略权衡prefill-first-vs-decode-first-vs-混合批处理">4.4 调度策略权衡：Prefill-first vs Decode-first vs 混合批处理</h3>
+<p>当等待队列有可接入的新请求 C、且运行集合有未完成的旧请求 B 时，调度器面临 <strong>首 token 延迟（TTFT）</strong> 与 <strong>token 间延迟（ITL / TPOT）</strong> 的直接冲突：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>调度策略</th>
+<th>代表实现</th>
+<th>对新请求 TTFT 的影响</th>
+<th>对运行中请求 ITL/TPOT 的影响</th>
+<th>潜在风险与适用场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>严格 Prefill 优先</strong></td>
+<td><code>mini-sglang</code> 默认</td>
+<td>最低（新请求有资源即立刻算）</td>
+<td>较差（新请求/长块会连续抢占 Decode，如 <code>C1→C2→C3→B</code>）</td>
+<td>高并发突增时可能引起老用户输出明显卡顿</td>
+</tr>
+<tr>
+<td><strong>Decode 优先</strong></td>
+<td>部分低抖动配置</td>
+<td>较高（需等运行中请求空出间隙）</td>
+<td>最稳（保障正在吐字的流畅度）</td>
+<td>长生成负载下新请求可能长期饥饿</td>
+</tr>
+<tr>
+<td><strong>Chunked + 块间插 Decode</strong></td>
+<td>交替调度策略</td>
+<td>中等（<code>C1→B→C2→B→C3</code> 推迟 C 首字）</td>
+<td>显著改善（B 在每个 chunk 间都能吐字）</td>
+<td>需权衡块大小：块太小增加调度与 KV 读取冗余</td>
+</tr>
+<tr>
+<td><strong>Mixed Batch（融合批处理）</strong></td>
+<td>生产级 SGLang / Sarathi-Serve</td>
+<td>优</td>
+<td>优（将若干 Decode token 与一个 Prefill chunk 塞进<strong>同一次前向</strong>）</td>
+<td>利用 Prefill 的 Compute-bound 特性顺带免费“搭车”算完 Memory-bound 的 Decode</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>关键工程辨析：单用户速度 $\neq$ 系统吞吐 $\div$ 在线用户数</strong><br>
+系统总吞吐量记为 $\text{token/s}$；单用户排除排队与 TTFT 后的稳定生成速度为 $\text{token/s/user} = 1 / \text{TPOT}$（其中 TPOT 单位为秒）。增大 Batch Size 通常会提升系统总 $\text{token/s}$，但单次前向时间变长往往会导致单用户的 $\text{token/s/user}$ 下降。评价任何调度改动必须同时汇报：<strong>整体吞吐、单用户速度、TTFT（P50/P99）与 ITL（P50/P99）</strong>。</p>
+</blockquote>
+<h3 id="45-为什么-nvidia-smi-的-gpu-util-同为-85吞吐却相差数倍">4.5 为什么 <code>nvidia-smi</code> 的 GPU-Util 同为 85%，吞吐却相差数倍？</h3>
+<p>压测调优时极易陷入一个监控陷阱：小 Batch（如 <code>bs=1</code>）与大 Batch（如 <code>bs=64</code>）的 <code>nvidia-smi</code> 读数（NVML <code>utilization.gpu</code>）都显示约 85%，但大 Batch 的输出 token 吞吐量却高出数倍。</p>
+<p>原因在于 <code>utilization.gpu</code> 的官方定义：<strong>在采样窗口内，GPU 上至少有一个 CUDA Kernel 正在执行的时间占窗口总时长的比例</strong>。</p>
+<ul>
+<li>它只回答“有没有 Kernel 在跑”（时间占比），<strong>完全不反映激活了多少个 SM、Tensor Core 算力占比，以及 HBM 带宽是否打满</strong>。</li>
+<li><code>bs=1</code> 的小规模 Decode 内核虽然几乎不停歇地占满时间轴（GPU-Util 85%），但每个内核都在等 HBM 搬运权重，Tensor Core 大量闲置，每次迭代只产出 1 个 token；</li>
+<li><code>bs=64</code> 的合批内核保持相近的时间活跃度，却通过权重复用将单次迭代的有效产出放大了数十倍。</li>
+</ul>
+<p class="takeaway"><strong>工程法则：</strong><code>GPU-Util = 85%</code> 绝不意味着“只剩 15% 优化空间”。定位推理性能瓶颈必须深入 Nsight Systems / PyTorch Profiler，查看 Kernel 时间线气泡、SM Occupancy、Tensor Core 利用率与 HBM 带宽吞吐。</p>
+<details class="problem-details"><summary>点击展开完整源码分析：PrefillManager、PrefillAdder 与 DecodeManager 核心逻辑</summary><div class="details-body"><pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/scheduler/prefill.py (核心逻辑节选)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">ChunkedReq</span>(<span class="hljs-title class_ inherited__">Req</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">append_host</span>(<span class="hljs-params">self, next_token: torch.Tensor</span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">raise</span> NotImplementedError(<span class="hljs-string">&quot;ChunkedReq should not be sampled&quot;</span>)
+
+<span class="hljs-meta">    @property</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">can_decode</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">bool</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-literal">False</span>  <span class="hljs-comment"># 阻断中间分块进入 DecodeManager</span>
+
+<span class="hljs-meta">@dataclass</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">PrefillAdder</span>:
+    token_budget: <span class="hljs-built_in">int</span>
+    reserved_size: <span class="hljs-built_in">int</span>
+    cache_manager: CacheManager
+    table_manager: TableManager
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_try_allocate_one</span>(<span class="hljs-params">self, req: PendingReq</span>) -&gt; <span class="hljs-type">Tuple</span>[BaseCacheHandle, <span class="hljs-built_in">int</span>] | <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.table_manager.available_size == <span class="hljs-number">0</span>:
+            <span class="hljs-keyword">return</span> <span class="hljs-literal">None</span>
+        handle = <span class="hljs-variable language_">self</span>.cache_manager.match_req(req).cuda_handle
+        cached_len = handle.cached_len
+        extend_len = req.input_len - cached_len
+        estimated_len = extend_len + req.output_len
+
+        <span class="hljs-keyword">if</span> estimated_len + <span class="hljs-variable language_">self</span>.reserved_size &gt; <span class="hljs-variable language_">self</span>.cache_manager.available_size:
+            <span class="hljs-keyword">return</span> <span class="hljs-literal">None</span>
+        <span class="hljs-variable language_">self</span>.cache_manager.lock(handle)
+        <span class="hljs-comment"># 二次校验：锁定前缀可能将原本可驱逐的页面变为不可驱逐，缩小 available_size</span>
+        <span class="hljs-keyword">if</span> estimated_len + <span class="hljs-variable language_">self</span>.reserved_size &gt; <span class="hljs-variable language_">self</span>.cache_manager.available_size:
+            <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.cache_manager.unlock(handle)
+
+        table_idx = <span class="hljs-variable language_">self</span>.table_manager.allocate()
+        <span class="hljs-keyword">if</span> cached_len &gt; <span class="hljs-number">0</span>:
+            device_ids = <span class="hljs-variable language_">self</span>.table_manager.token_pool[table_idx][:cached_len]
+            page_entry = <span class="hljs-variable language_">self</span>.table_manager.page_table[table_idx][:cached_len]
+            device_ids.copy_(req.input_ids[:cached_len].pin_memory(), non_blocking=<span class="hljs-literal">True</span>)
+            page_entry.copy_(handle.get_matched_indices())
+        <span class="hljs-keyword">return</span> handle, table_idx
+
+<span class="hljs-comment"># python/minisgl/scheduler/decode.py</span>
+<span class="hljs-meta">@dataclass</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">DecodeManager</span>:
+    page_size: <span class="hljs-built_in">int</span>
+    running_reqs: <span class="hljs-type">Set</span>[Req] = field(default_factory=<span class="hljs-built_in">set</span>)
+
+<span class="hljs-meta">    @property</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">inflight_tokens</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>:
+        tokens_reserved = (<span class="hljs-variable language_">self</span>.page_size - <span class="hljs-number">1</span>) * <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.running_reqs)
+        <span class="hljs-keyword">return</span> <span class="hljs-built_in">sum</span>(req.remain_len <span class="hljs-keyword">for</span> req <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.running_reqs) + tokens_reserved
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">schedule_next_batch</span>(<span class="hljs-params">self</span>) -&gt; Batch | <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> <span class="hljs-variable language_">self</span>.runnable:
+            <span class="hljs-keyword">return</span> <span class="hljs-literal">None</span>
+        <span class="hljs-keyword">return</span> Batch(reqs=<span class="hljs-built_in">sorted</span>(<span class="hljs-variable language_">self</span>.running_reqs, key=<span class="hljs-keyword">lambda</span> req: req.uid), phase=<span class="hljs-string">&quot;decode&quot;</span>)
+</code></pre>
+</div></details>
+<hr>
+<h2 id="05-overlap-scheduling抹平-cpu-调度气泡"><span class="step-badge">05</span> Overlap Scheduling：抹平 CPU 调度气泡</h2>
+<h3 id="51-同步调度循环的-cpu-气泡瓶颈">5.1 同步调度循环的 CPU 气泡瓶颈</h3>
+<p>回看第 03 节的同步 <code>normal_loop</code>，每一步 Decode 的真实硬件时间线呈现严重的串行交替：</p>
+<pre><code class="hljs language-text">[CPU 组批 + 构造页表/元数据 + 发射] ──▶ [GPU 前向 + 采样 + D2H] ──▶ [CPU 同步阻塞 + EOS 判断 + 回传] ──▶ [下一轮 CPU 组批...]
+                                                                  ▲
+                                                      GPU 在此期间完全空转（CPU 气泡）！
+</code></pre>
+<p>当模型较小（如 Qwen3-0.6B / Llama-3-8B）或经过量化/TP 加速后，单步 Decode 的 GPU 纯计算时间往往只有 1～5 ms。此时 Python 调度器执行 <code>copy_done.synchronize()</code> 阻塞等待、遍历请求、分配页表、拼装 Attention 元数据与发送 ZMQ 消息的 1～2 ms CPU 开销，就会在 GPU 时间线上撕出高达 20%～50% 的纯空转气泡。</p>
+<h3 id="52-sglang-的杀手锏双流异步重叠调度overlaploop">5.2 SGLang 的杀手锏：双流异步重叠调度（<code>overlap_loop</code>）</h3>
+<p><strong>Overlap Scheduling（Zero-Overhead Batch Scheduler）</strong> 的核心思想是打破“必须等第 $t$ 步采样结果拷回 CPU，才能准备第 $t+1$ 步”的串行依赖：<strong>让 CPU 提前一步（One-Step Ahead）调度第 $t+1$ 步，把第 $t+1$ 步的元数据准备与第 $t$ 步结果处理完全隐藏在第 $t$ 步的 GPU 前向执行时间内！</strong></p>
+<p>在 <code>mini-sglang</code> 的 <code>Scheduler.__init__</code> 与 <code>overlap_loop</code>（<code>python/minisgl/scheduler/scheduler.py</code>）中，系统创建了两条独立的 CUDA Stream：</p>
+<ul>
+<li><code>self.stream</code>：调度器默认流，用于异步拷贝第 $t+1$ 步的 <code>positions</code>、<code>input_tuple</code>、<code>write_tuple</code> 等元数据（H2D <code>non_blocking=True</code>）。</li>
+<li><code>self.engine.stream</code>：引擎计算流，专职执行模型前向、采样与结果异步拷回（D2H）。</li>
+</ul>
+<p>每轮 <code>overlap_loop(last_data)</code> 的执行顺序极为精妙（其中 <code>last_data</code> 是刚刚提交给 GPU 正在运行的第 $t$ 步句柄）：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/scheduler/scheduler.py: Scheduler.overlap_loop</span>
+blocking = <span class="hljs-keyword">not</span> (
+    last_data <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>  <span class="hljs-comment"># 只要还有在途第 t 步未收尾，就绝不阻塞等待新消息</span>
+    <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.prefill_manager.runnable
+    <span class="hljs-keyword">or</span> <span class="hljs-variable language_">self</span>.decode_manager.runnable
+)
+<span class="hljs-keyword">for</span> msg <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.receive_msg(blocking=blocking):
+    <span class="hljs-variable language_">self</span>._process_one_msg(msg)
+
+<span class="hljs-comment"># 1. 在 self.stream 上准备第 t+1 步的元数据与页表映射（与 GPU 正在跑的第 t 步并行！）</span>
+forward_input = <span class="hljs-variable language_">self</span>._schedule_next_batch()
+ongoing_data = <span class="hljs-literal">None</span>
+<span class="hljs-keyword">if</span> forward_input <span class="hljs-keyword">is</span> <span class="hljs-keyword">not</span> <span class="hljs-literal">None</span>:
+    <span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.engine_stream_ctx:
+        <span class="hljs-comment"># 2. 仅在 GPU 硬件层建立流同步依赖，CPU 零阻塞，立刻将第 t+1 步入队 engine.stream</span>
+        <span class="hljs-variable language_">self</span>.engine.stream.wait_stream(<span class="hljs-variable language_">self</span>.stream)
+        ongoing_data = (forward_input, <span class="hljs-variable language_">self</span>._forward(forward_input))
+
+<span class="hljs-comment"># 3. 此时第 t+1 步已在 GPU 队列中排队，CPU 才同步等待第 t 步的 copy_done 并发送结果！</span>
+<span class="hljs-variable language_">self</span>._process_last_data(last_data)
+<span class="hljs-keyword">return</span> ongoing_data
+</code></pre>
+<h3 id="53-打破步间依赖的三大底层工程机制">5.3 打破步间依赖的三大底层工程机制</h3>
+<p>提前一步发射第 $t+1$ 步看似违背自回归因果律——<strong>CPU 在发射第 $t+1$ 步时，根本还没收到第 $t$ 步采样出的新 token ID，怎么构造 <code>batch.input_ids</code>？万一第 $t$ 步的某条请求其实已经吐出 EOS 了怎么办？</strong></p>
+<p><code>mini-sglang</code> 用三个教科书级的系统设计彻底解决了这一难题：</p>
+<ol>
+<li>
+<p><strong>设备端 <code>token_pool</code> 接力闭环（解决“不知下一 token”悖论）</strong>：
+<code>TableManager</code> 在 GPU 显存中维护与 <code>page_table</code> 同形状的二维张量 <code>token_pool[table_idx, pos]</code>。</p>
+<ul>
+<li>第 $t$ 步 <code>_forward</code> 采样得到 GPU 张量 <code>next_tokens_gpu</code> 后，<strong>不经 CPU 中转</strong>，直接在 <code>engine.stream</code> 上原地写入：<pre><code class="hljs language-python"><span class="hljs-variable language_">self</span>.token_pool[output_mapping] = forward_output.next_tokens_gpu
+</code></pre>
+同时异步发起 D2H 拷贝（<code>next_tokens_gpu.to(&quot;cpu&quot;, non_blocking=True)</code>）并记录 CUDA Event <code>copy_done_event</code>。</li>
+<li>紧接着第 $t+1$ 步也在同一条 <code>engine.stream</code> 上执行，直接按预先算好的索引读取刚刚写入的 GPU 槽位：<pre><code class="hljs language-python">batch.input_ids = <span class="hljs-variable language_">self</span>.token_pool[input_mapping]
+</code></pre>
+</li>
+</ul>
+<p>因为同一条 CUDA Stream 内核天然按 FIFO 顺序执行，GPU 硬件自动保证了第 $t+1$ 步读到的一定是第 $t$ 步刚采出来的真实 token！CPU 只需提前算出下标 <code>(table_idx, device_len)</code>，完全无需知道 token 的具体数值。</p>
+</li>
+<li>
+<p><strong>宽容多算一步 + <code>finished_reqs</code> 拦截 Double Free（解决“提前不知 EOS”问题）</strong>：
+因为第 $t+1$ 步发射前 CPU 还没看到第 $t$ 步的 <code>next_tokens_cpu</code>，若某请求在第 $t$ 步恰好采样出 EOS（且未达 <code>max_tokens</code>），它会被多纳入第 $t+1$ 步算一次无效 Decode。当第 $t$ 步的 <code>_process_last_data</code> 发现该请求已结束并释放其资源后，将它记入 <code>self.finished_reqs</code>；待下一轮处理第 $t+1$ 步结果时，判断 <code>if finished and req not in self.finished_reqs:</code>，跳过二次释放，防止 <code>TableManager</code> 与 <code>CacheManager</code> 发生 Double Free 损坏。</p>
+</li>
+<li>
+<p><strong>延迟释放区 <code>lazy_free_region()</code>（防止 GPU 越界访问 IMA）</strong>：
+在 <code>_process_last_data</code> 释放第 $t$ 步结束请求的物理页时，第 $t+1$ 步的 GPU Kernel 可能正处于运行中并读取/写入该请求对应的页表位置。<code>with self.cache_manager.lazy_free_region():</code> 保护了释放临界区，防止本轮刚归还的页表与显存页立刻被新分配覆写，从而杜绝异步重叠执行下的 Illegal Memory Access（IMA）。</p>
+</li>
+</ol>
+<p>现在，借助下方交互模拟器，切换对比 <strong>静态批处理</strong>、<strong>连续批处理</strong> 与 <strong>Overlap 调度</strong> 三种范式的 GPU/CPU 时间轴演化：</p>
+<div class="interactive-widget" data-widget="sgl-batch-scheduler"></div>
+<details class="problem-details"><summary>点击展开完整源码分析：Scheduler._forward、_process_last_data 与索引构造</summary><div class="details-body"><pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/scheduler/scheduler.py (Overlap 核心数据流)</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">_forward</span>(<span class="hljs-params">self, forward_input: ForwardInput</span>) -&gt; ForwardOutput:
+    batch, sample_args, input_mapping, output_mapping = forward_input
+    <span class="hljs-comment"># 直接在 GPU 显存中读取上一步写入的 token，全程无 CPU 同步！</span>
+    batch.input_ids = <span class="hljs-variable language_">self</span>.token_pool[input_mapping]
+    forward_output = <span class="hljs-variable language_">self</span>.engine.forward_batch(batch, sample_args)
+    <span class="hljs-comment"># 采样后立即写回 GPU token_pool，供下一步无缝接力</span>
+    <span class="hljs-variable language_">self</span>.token_pool[output_mapping] = forward_output.next_tokens_gpu
+    <span class="hljs-variable language_">self</span>.decode_manager.filter_reqs(forward_input.batch.reqs)
+    <span class="hljs-keyword">return</span> forward_output
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">_process_last_data</span>(<span class="hljs-params">self, last_data: ForwardData | <span class="hljs-literal">None</span></span>) -&gt; <span class="hljs-literal">None</span>:
+    <span class="hljs-keyword">if</span> last_data <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">return</span>
+    batch, (_, next_tokens_cpu, copy_done) = last_data[<span class="hljs-number">0</span>].batch, last_data[<span class="hljs-number">1</span>]
+    copy_done.synchronize()  <span class="hljs-comment"># 仅同步上一步的 D2H 事件，此时下一步已在 GPU 上执行</span>
+    reply: <span class="hljs-type">List</span>[DetokenizeMsg] = []
+    new_finished_reqs: <span class="hljs-type">Set</span>[Req] = <span class="hljs-built_in">set</span>()
+    <span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.cache_manager.lazy_free_region():
+        <span class="hljs-keyword">for</span> i, req <span class="hljs-keyword">in</span> <span class="hljs-built_in">enumerate</span>(batch.reqs):
+            <span class="hljs-keyword">if</span> <span class="hljs-built_in">isinstance</span>(req, ChunkedReq):
+                <span class="hljs-keyword">continue</span>
+            next_token = next_tokens_cpu[i]
+            req.append_host(next_token.unsqueeze(<span class="hljs-number">0</span>))
+            next_token = <span class="hljs-built_in">int</span>(next_token.item())
+            finished = <span class="hljs-keyword">not</span> req.can_decode
+            <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> req.sampling_params.ignore_eos:
+                finished |= next_token == <span class="hljs-variable language_">self</span>.eos_token_id
+            reply.append(DetokenizeMsg(uid=req.uid, next_token=next_token, finished=finished))
+
+            <span class="hljs-comment"># 防御 Overlap 下 EOS 请求多算一步导致的 Double Free</span>
+            <span class="hljs-keyword">if</span> finished <span class="hljs-keyword">and</span> req <span class="hljs-keyword">not</span> <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.finished_reqs:
+                <span class="hljs-variable language_">self</span>.decode_manager.remove_req(req)
+                <span class="hljs-variable language_">self</span>._free_req_resources(req)
+                new_finished_reqs.add(req)
+            <span class="hljs-keyword">elif</span> batch.is_prefill:
+                <span class="hljs-variable language_">self</span>.cache_manager.cache_req(req, finished=<span class="hljs-literal">False</span>)
+
+    <span class="hljs-variable language_">self</span>.finished_reqs = new_finished_reqs
+    <span class="hljs-variable language_">self</span>.send_result(reply)
+</code></pre>
+</div></details>
+<hr>
+<h2 id="06-cuda-graph-捕获与重放消除-kernel-launch-瓶颈"><span class="step-badge">06</span> CUDA Graph 捕获与重放：消除 Kernel Launch 瓶颈</h2>
+<p>即使通过 Overlap Scheduling 隐藏了调度器的 Python 逻辑开销，<strong>Decode 阶段在 <code>Engine.forward_batch</code> 内部依然面临严重的 Kernel Launch 瓶颈</strong>：一个 32 层 Transformer 单次前向需要按序发射数百个微小 CUDA Kernel（RMSNorm、QKV GEMV、RoPE、KV Store、Paged Attention、O-Proj、SwiGLU、AllReduce 等）。在中小 Batch 的 Decode 中，每个 Kernel 在 GPU 上的计算耗时可能仅有 $5\sim 20\ \mu\text{s}$，而 PyTorch 逐算子通过 CPU 发射的开销高达 $10\sim 30\ \mu\text{s}$——CPU 发射速度赶不上 GPU 执行速度，导致算子间充满微秒级缝隙（Launch-bound）。</p>
+<p><strong>CUDA Graph</strong> 的解决方案是：<strong>在服务启动初始化阶段，将一整轮 Decode 前向涉及的所有 CUDA Kernel 拓扑与参数录制（Capture）为一张静态 GPU 执行图；线上推理时只需发起 1 次 <code>graph.replay()</code>，由 GPU 硬件一次性连续调度整张图中的数百个算子，彻底消除算子间的 Python/CUDA 发射开销。</strong></p>
+<p>对照 <code>mini-sglang</code> 的 <code>python/minisgl/engine/graph.py</code>，生产级 CUDA Graph 引擎必须解决四大核心工程问题：</p>
+<h3 id="61-静态显存地址契约graphcapturebuffer">6.1 静态显存地址契约（<code>GraphCaptureBuffer</code>）</h3>
+<p>CUDA Graph 录制的是硬编码的显存虚拟地址与固定张量形状，重放时绝不能动态分配新 Tensor 或改变指针地址。为此，<code>GraphRunner</code> 在启动时按最大图批次 <code>max_graph_bs</code> 预先申请一组静态缓冲张量：</p>
+<pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/engine/graph.py: GraphCaptureBuffer</span>
+<span class="hljs-meta">@dataclass</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">GraphCaptureBuffer</span>:
+    input_ids: torch.Tensor   <span class="hljs-comment"># [max_graph_bs], int32</span>
+    out_loc: torch.Tensor     <span class="hljs-comment"># [max_graph_bs], int32</span>
+    positions: torch.Tensor   <span class="hljs-comment"># [max_graph_bs], int32</span>
+    logits: torch.Tensor      <span class="hljs-comment"># [max_graph_bs, vocab_size], float32</span>
+</code></pre>
+<p>每次推理重放 <code>GraphRunner.replay(batch)</code> 时，严格执行三步曲：</p>
+<ol>
+<li><code>self.buffer.copy_from(batch)</code>：将本轮动态 <code>batch</code> 的 <code>input_ids</code>、<code>out_loc</code>、<code>positions</code> 拷贝到静态缓冲的前 <code>batch.padded_size</code> 切片中（地址固定不变）。</li>
+<li><code>self.attn_backend.prepare_for_replay(batch)</code>：将变长的历史序列长度（<code>seq_lens</code>）与页表元数据更新到 Attention 后端的静态缓冲中。</li>
+<li><code>g.replay()</code>：单次硬件发射整张前向图，返回有效切片 <code>self.buffer.logits[:batch.size]</code> 交给采样器。</li>
+</ol>
+<h3 id="62-离散批次档位与-dummyreq-填充padding">6.2 离散批次档位与 <code>dummy_req</code> 填充（Padding）</h3>
+<p>在线服务的 Decode 批次大小 $B$ 随请求进出动态波动，不可能为 $[1, 256]$ 的每一个整数都录制一张图（显存与启动耗时无法承受）。<code>_determine_cuda_graph_bs</code> 采用<strong>稀疏离散档位</strong>：</p>
+<p>\[
+\mathcal{B}_{\text{graph}} = \{1, 2, 4\} \cup \{8, 16, 24, \dots, B_{\max}\}
+\]</p>
+<p>其中默认上限 $B_{\max}$ 根据可用显存自动选择：剩余显存 $> 80\text{ GiB}$（如 H200）时取 $256$，否则取 $160$。</p>
+<p>当实际 Decode 批次大小不在档位中（例如 <code>batch.size = 5</code>）时，<code>GraphRunner.pad_batch(batch)</code> 向上对齐到最近的档位 <code>padded_size = 8</code>，并用 3 个特殊的 <strong><code>dummy_req</code></strong> 补齐 <code>batch.padded_reqs</code>：</p>
+<ul>
+<li><code>Engine.__init__</code> 专门为 <code>dummy_req</code> 预留了第 <code>max_running_req</code> 号表行（<code>page_table</code> 多开 1 行）与第 <code>num_pages</code> 号隔离 KV 物理页（<code>kv_cache</code> 多开 1 页，且 <code>page_table[dummy_req.table_idx].fill_(num_tokens)</code> 全部指向该哨兵页）。</li>
+<li>重放时，这 3 个填充位计算产生的垃圾 KV 只会安全写入哨兵页，绝不污染任何真实请求；前向结束后，通过 <code>logits[:batch.size]</code> 精准截断，丢弃填充位输出。</li>
+</ul>
+<h3 id="63-逆序捕获与共享内存池shared-memory-pool">6.3 逆序捕获与共享内存池（Shared Memory Pool）</h3>
+<p>如果为 23 个档位各自独立开辟中间激活显存，CUDA Graph 本身就会吃掉数 GB 宝贵 KV 显存。<code>GraphRunner._capture_graphs</code> 采用了两个关键显存优化：</p>
+<ol>
+<li><strong>按 <code>bs</code> 从大到小逆序捕获（<code>sorted(self.graph_bs_list, reverse=True)</code>）</strong>：首先捕获最大 <code>bs</code>（如 256），使其向 CUDA 申请足够容纳最大中间激活的专用内存池句柄 <code>pool = graph.pool()</code>。</li>
+<li><strong>全档位共享同一内存池</strong>：后续所有更小档位（248, 240, ..., 1）在 <code>with torch.cuda.graph(graph, pool=pool, stream=self.stream):</code> 中全部复用同一个 <code>pool</code>。由于任意时刻只会重放其中一张图，所有档位的临时激活显存实现 100% 重叠复用！</li>
+</ol>
+<h3 id="64-适用边界销毁安全与生产级-sglang-演进">6.4 适用边界、销毁安全与生产级 SGLang 演进</h3>
+<ul>
+<li><strong>为何仅用于 Decode？</strong> <code>can_use_cuda_graph(batch)</code> 明确限定 <code>batch.is_decode and batch.size &lt;= self.max_graph_bs</code>。Prefill 阶段每条请求长度组合无穷无尽，且大矩阵计算已是 Compute-bound，Kernel Launch 占比极小；Decode 阶段每条请求恒定 1 token，总 token 数唯一由 <code>bs</code> 决定，且 Launch 占比极高，收益最大。</li>
+<li><strong>销毁顺序死锁防护</strong>：<code>Engine.shutdown()</code> 中必须先调用 <code>graph_runner.destroy_cuda_graphs()</code>（删除图引用并强制 <code>gc.collect()</code>），<strong>然后</strong>再销毁 PyTorch / PyNCCL 分布式进程组；否则 CUDA Graph 持有的 NCCL 通信上下文会导致进程退出时永久挂起（Hang）。</li>
+<li><strong>与生产级 SGLang 的差异</strong>：生产版 SGLang 进一步支持 <strong>Piecewise CUDA Graph</strong>（允许在图内遇到无法捕获的算子时分段捕获）、以及面向 <strong>Chunked Prefill / Extend</strong> 与 <strong>Speculative Decoding</strong> 的多维度分桶图捕获，将零发射开销扩展到更广泛的运行形态。</li>
+</ul>
+<details class="problem-details"><summary>点击展开完整源码分析：engine/graph.py 逆序捕获、共享内存池与重放逻辑</summary><div class="details-body"><pre><code class="hljs language-python"><span class="hljs-comment"># python/minisgl/engine/graph.py (核心逻辑节选)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">GraphRunner</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_capture_graphs</span>(<span class="hljs-params">self, max_seq_len: <span class="hljs-built_in">int</span>, vocab_size: <span class="hljs-built_in">int</span>, model: BaseLLMModel</span>):
+        <span class="hljs-variable language_">self</span>.graph_map: <span class="hljs-type">Dict</span>[<span class="hljs-built_in">int</span>, torch.cuda.CUDAGraph] = {}
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.max_graph_bs == <span class="hljs-number">0</span>:
+            <span class="hljs-keyword">return</span>
+        <span class="hljs-variable language_">self</span>.attn_backend.init_capture_graph(max_seq_len=max_seq_len, bs_list=<span class="hljs-variable language_">self</span>.graph_bs_list)
+        <span class="hljs-variable language_">self</span>.buffer = GraphCaptureBuffer.init(<span class="hljs-variable language_">self</span>.max_graph_bs, vocab_size, <span class="hljs-variable language_">self</span>.device)
+
+        pool = <span class="hljs-literal">None</span>
+        <span class="hljs-comment"># 从大到小逆序捕获，确保首次建立的 pool 足以覆盖所有小 bs 档位的激活显存</span>
+        <span class="hljs-keyword">for</span> bs <span class="hljs-keyword">in</span> <span class="hljs-built_in">sorted</span>(<span class="hljs-variable language_">self</span>.graph_bs_list, reverse=<span class="hljs-literal">True</span>):
+            graph = torch.cuda.CUDAGraph()
+            batch = Batch(reqs=[<span class="hljs-variable language_">self</span>.dummy_req] * bs, phase=<span class="hljs-string">&quot;decode&quot;</span>)
+            batch.padded_reqs = batch.reqs
+            <span class="hljs-variable language_">self</span>.attn_backend.prepare_for_capture(batch)
+            <span class="hljs-variable language_">self</span>.buffer.set_batch(batch)
+            <span class="hljs-keyword">with</span> get_global_ctx().forward_batch(batch):
+                <span class="hljs-variable language_">self</span>.buffer.logits[:bs] = model.forward()  <span class="hljs-comment"># Warmup，完成首次算子初始化</span>
+                <span class="hljs-keyword">with</span> torch.cuda.graph(graph, pool=pool, stream=<span class="hljs-variable language_">self</span>.stream):
+                    <span class="hljs-variable language_">self</span>.buffer.logits[:bs] = model.forward()
+            <span class="hljs-keyword">if</span> pool <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+                pool = graph.pool()  <span class="hljs-comment"># 复用显存池句柄，大幅降低多档位显存占用</span>
+            <span class="hljs-variable language_">self</span>.graph_map[bs] = graph
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">can_use_cuda_graph</span>(<span class="hljs-params">self, batch: Batch</span>) -&gt; <span class="hljs-built_in">bool</span>:
+        <span class="hljs-keyword">return</span> batch.is_decode <span class="hljs-keyword">and</span> batch.size &lt;= <span class="hljs-variable language_">self</span>.max_graph_bs
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">pad_batch</span>(<span class="hljs-params">self, batch: Batch</span>) -&gt; <span class="hljs-literal">None</span>:
+        padded_size = (
+            <span class="hljs-built_in">next</span>(bs <span class="hljs-keyword">for</span> bs <span class="hljs-keyword">in</span> <span class="hljs-variable language_">self</span>.graph_bs_list <span class="hljs-keyword">if</span> bs &gt;= batch.size)
+            <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.can_use_cuda_graph(batch)
+            <span class="hljs-keyword">else</span> batch.size
+        )
+        batch.padded_reqs = batch.reqs + [<span class="hljs-variable language_">self</span>.dummy_req] * (padded_size - batch.size)
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">replay</span>(<span class="hljs-params">self, batch: Batch</span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">assert</span> <span class="hljs-variable language_">self</span>.can_use_cuda_graph(batch)
+        <span class="hljs-variable language_">self</span>.buffer.copy_from(batch)
+        g = <span class="hljs-variable language_">self</span>.graph_map[batch.padded_size]
+        <span class="hljs-variable language_">self</span>.attn_backend.prepare_for_replay(batch)
+        g.replay()
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.buffer.logits[: batch.size]
+</code></pre>
+</div></details>
+<hr>
+<h2 id="07-工程检核与自测思考题"><span class="step-badge">07</span> 工程检核与自测思考题</h2>
+<ol>
+<li><strong>事件循环与并发隔离</strong>：在 <code>FrontendManager.wait_for_ack</code> 中，为什么必须同时维护 <code>ack_map</code>（列表）和 <code>event_map</code>（<code>asyncio.Event</code>）？如果在 <code>event.clear()</code> 与 <code>self.ack_map[uid] = []</code> 之间插入一个 <code>await</code>，会引发什么 Bug？</li>
+<li><strong>准入控制计算</strong>：假设某新请求还需处理 600 个未缓存输入 token，设置 <code>max_tokens = 200</code>，当前运行中请求的 <code>reserved_size = 500</code>，缓存管理器报告 <code>available_size = 1200</code>，且请求槽位充足。该请求能否通过 <code>PrefillAdder</code> 的准入检查？为什么在 <code>lock(handle)</code> 之后还必须做第二次容量校验？</li>
+<li><strong>分块与延迟权衡</strong>：为什么 <code>ChunkedReq</code> 的中间分块绝不能触发采样并提交输出 token？如果 <code>mini-sglang</code> 仅调小 <code>max_extend_tokens</code> 而不修改调度优先级策略，正在 Decode 的老请求能否自动获得更低的 ITL？</li>
+<li><strong>监控口径辨析</strong>：某线上推理服务在 <code>bs=4</code> 与 <code>bs=32</code> 下 <code>nvidia-smi</code> 的 <code>GPU-Util</code> 均为 85%，但后者总吞吐高出 5 倍。请用 NVML 指标定义与 Roofline 算术强度解释这一现象。</li>
+<li><strong>Overlap 零同步闭环</strong>：在 <code>Scheduler.overlap_loop</code> 中，CPU 尚未拿到第 $t$ 步的采样结果就发射了第 $t+1$ 步的 Decode，系统是如何同时解决“不知道下一 token ID”与“万一第 $t$ 步已 EOS 导致 Double Free”两个问题的？</li>
+<li><strong>CUDA Graph 内存设计</strong>：为什么 <code>GraphRunner._capture_graphs</code> 要按 <code>bs</code> 从大到小逆序捕获，且必须为 <code>dummy_req</code> 单独预留隔离的 <code>page_table</code> 行与哨兵 KV 页？</li>
+</ol>
+<details class="problem-details"><summary>点击展开参考解析</summary><div class="details-body"><ol>
+<li><strong>并发隔离</strong>：<code>Event</code> 仅传递“有新数据到达”的状态位，不存储消息内容，多次 <code>set()</code> 会合并；列表负责缓存全部到达的消息，但不具备异步阻塞唤醒能力。若在 <code>clear()</code> 与清空列表之间插入 <code>await</code>，<code>listen</code> 协程可能在此间隙追加新回复并 <code>set()</code>，随后旧协程恢复执行把新回复连同旧列表一起清掉或引发状态错乱；无 <code>await</code> 保证了单线程事件循环内的原子切换。</li>
+<li><strong>准入控制</strong>：不能通过。新请求估算需求为 $600 + 200 = 800$，加上在途预留 $500$ 共需 $1300 > 1200$，因此继续排队。<code>lock(handle)</code> 后需二次校验是因为：缓存管理器的 <code>available_size</code> 计入了“当前未加锁、可随时驱逐的 Radix 缓存页”；一旦将命中前缀加锁，这些页变成不可驱逐状态，<code>available_size</code> 可能立即缩水，不复检将导致后续页分配 OOM。</li>
+<li><strong>分块与延迟</strong>：中间分块尚未处理完完整 Prompt，此时最后位置的隐藏状态并未看到完整输入上下文，对其采样得到的 token 语义完全错误。在 <code>mini-sglang</code> 严格 Prefill-first 策略下，未完成的 <code>ChunkedReq</code> 会被放回队首且下一轮仍优先调度 Prefill，因此单纯调小预算只会形成 <code>C1 → C2 → C3 → B</code>，无法让 B 插队；必须配合块间插入 Decode 或 Mixed Batch 策略才能降低 B 的 ITL。</li>
+<li><strong>监控辨析</strong>：<code>utilization.gpu</code> 统计的是采样窗口内“至少有一个 CUDA Kernel 正在执行的时间占比”，不反映 SM 活跃度与 Tensor Core 算力占比。<code>bs=4</code> 时线性层算术强度极低（$\text{AI} \approx 4$），Kernel 持续运行但受困于 HBM 权重搬运；<code>bs=32</code> 提高权重复用与算术强度，在相近的 Kernel 活跃时间内产出数倍有效 token。</li>
+<li><strong>Overlap 闭环</strong>：(a) 利用 GPU 端 <code>token_pool</code> 与单计算流 FIFO 序，第 $t$ 步采样后直接在 GPU 写入 <code>token_pool[output_mapping]</code>，第 $t+1$ 步直接在 GPU 读取 <code>token_pool[input_mapping]</code>，绕开 CPU 同步；(b) 若请求在第 $t$ 步 EOS 而第 $t+1$ 步已提前入队，第 $t$ 步释放资源时将该请求记入 <code>self.finished_reqs</code>，下一轮收尾检测到已在该集合中则跳过第二次资源释放，同时配合 <code>lazy_free_region()</code> 防止正在运行的第 $t+1$ 步发生越界踩踏（IMA）。</li>
+<li><strong>CUDA Graph</strong>：逆序捕获让最大 <code>bs</code> 首先建立足以容纳最大中间激活张量的显存池 <code>pool</code>，后续小 <code>bs</code> 全部共享该 <code>pool</code>，避免重复分配激活显存；为 <code>dummy_req</code> 预留独立表行与哨兵 KV 页（<code>num_pages + 1</code>）确保 Padding 位执行 Paged Attention 与 KV 写入时只会读写垃圾哨兵页，绝不覆写任何正常用户的 KV Cache。</li>
+</ol>
+</div></details>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../p2-forward-kv/"><span class="pager-dir">← 上一章 (Part 2.2)</span><span class="pager-title">前向生成与 KV Cache</span></a>
+        <a class="pager-card next" href="../p2-paged-kv/"><span class="pager-dir">下一章 (Part 2.4) →</span><span class="pager-title">Paged KV 与显存管理</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#01-异步-http-服务并发隔离与-sse-流式响应">01 异步 HTTP 服务、并发隔离与 SSE 流式响应</a></li><li class="toc-h3"><a href="#11-服务边界与-openai-风格协议契约">1.1 服务边界与 OpenAI 风格协议契约</a></li><li class="toc-h3"><a href="#12-并发并行与批处理的本质区分">1.2 并发、并行与批处理的本质区分</a></li><li class="toc-h3"><a href="#13-基于-uid-的共享通道分发与请求隔离">1.3 基于 uid 的共享通道分发与请求隔离</a></li><li class="toc-h3"><a href="#14-流式sse与非流式响应对比">1.4 流式（SSE）与非流式响应对比</a></li><li class="toc-h3"><a href="#15-协作式取消清理缺口与背压">1.5 协作式取消、清理缺口与背压</a></li><li class="toc-h2"><a href="#02-静态批处理的困局与变长打包ragged-batching">02 静态批处理的困局与变长打包（Ragged Batching）</a></li><li class="toc-h3"><a href="#21-batching-如何拉升-decode-阶段的算术强度">2.1 Batching 如何拉升 Decode 阶段的算术强度</a></li><li class="toc-h3"><a href="#22-静态批处理static-batching的长尾空转">2.2 静态批处理（Static Batching）的长尾空转</a></li><li class="toc-h3"><a href="#23-变长输入打包ragged-unpadded-batching">2.3 变长输入打包（Ragged / Unpadded Batching）</a></li><li class="toc-h2"><a href="#03-continuous-batching迭代级调度与状态机">03 Continuous Batching：迭代级调度与状态机</a></li><li class="toc-h3"><a href="#31-从请求级切换到迭代级iteration-level-scheduling">3.1 从请求级切换到迭代级（Iteration-Level Scheduling）</a></li><li class="toc-h3"><a href="#32-端到端调度轨迹手算a-b-c-三请求案例">3.2 端到端调度轨迹手算（A / B / C 三请求案例）</a></li><li class="toc-h3"><a href="#33-调度器三大核心状态与主循环">3.3 调度器三大核心状态与主循环</a></li><li class="toc-h2"><a href="#04-准入控制chunked-prefill-与调度权衡">04 准入控制、Chunked Prefill 与调度权衡</a></li><li class="toc-h3"><a href="#41-新请求准入的三项硬约束prefilladder">4.1 新请求准入的三项硬约束（PrefillAdder）</a></li><li class="toc-h3"><a href="#42-chunked-prefill分块-prefill实现机制">4.2 Chunked Prefill（分块 Prefill）实现机制</a></li><li class="toc-h3"><a href="#43-五条请求全链路调度推演ae">4.3 五条请求全链路调度推演（A～E）</a></li><li class="toc-h3"><a href="#44-调度策略权衡prefill-first-vs-decode-first-vs-混合批处理">4.4 调度策略权衡：Prefill-first vs Decode-first vs 混合批处理</a></li><li class="toc-h3"><a href="#45-为什么-nvidia-smi-的-gpu-util-同为-85吞吐却相差数倍">4.5 为什么 nvidia-smi 的 GPU-Util 同为 85%，吞吐却相差数倍？</a></li><li class="toc-h2"><a href="#05-overlap-scheduling抹平-cpu-调度气泡">05 Overlap Scheduling：抹平 CPU 调度气泡</a></li><li class="toc-h3"><a href="#51-同步调度循环的-cpu-气泡瓶颈">5.1 同步调度循环的 CPU 气泡瓶颈</a></li><li class="toc-h3"><a href="#52-sglang-的杀手锏双流异步重叠调度overlaploop">5.2 SGLang 的杀手锏：双流异步重叠调度（overlap_loop）</a></li><li class="toc-h3"><a href="#53-打破步间依赖的三大底层工程机制">5.3 打破步间依赖的三大底层工程机制</a></li><li class="toc-h2"><a href="#06-cuda-graph-捕获与重放消除-kernel-launch-瓶颈">06 CUDA Graph 捕获与重放：消除 Kernel Launch 瓶颈</a></li><li class="toc-h3"><a href="#61-静态显存地址契约graphcapturebuffer">6.1 静态显存地址契约（GraphCaptureBuffer）</a></li><li class="toc-h3"><a href="#62-离散批次档位与-dummyreq-填充padding">6.2 离散批次档位与 dummy_req 填充（Padding）</a></li><li class="toc-h3"><a href="#63-逆序捕获与共享内存池shared-memory-pool">6.3 逆序捕获与共享内存池（Shared Memory Pool）</a></li><li class="toc-h3"><a href="#64-适用边界销毁安全与生产级-sglang-演进">6.4 适用边界、销毁安全与生产级 SGLang 演进</a></li><li class="toc-h2"><a href="#07-工程检核与自测思考题">07 工程检核与自测思考题</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

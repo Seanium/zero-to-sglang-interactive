@@ -1,0 +1,1091 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPU 硬件、核心数据结构与 Benchmark · Zero-to-SGLang 交互精学版</title>
+  <meta name="description" content="SM/HBM/Roofline、张量与队列结构、TTFT/TPOT 压测方法" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Zero-to-SGLang<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">mini-sglang ↗</a>
+      <a class="icon-btn" href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">原课程 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/zero-to-sglang-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">起步与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>课程总览与快速起步</span></a>
+<a class="nav-link" href="../p1-llm-inference/"><span class="nav-part">P1.1</span><span>LLM 与推理本质</span></a>
+<a class="nav-link active" href="../p1-gpu-ds-bench/"><span class="nav-part">P1.2</span><span>GPU、数据结构与压测</span></a>
+<div class="sidebar-group-title">手写 mini-sglang</div>
+<a class="nav-link" href="../p2-architecture/"><span class="nav-part">P2.1</span><span>mini-sglang 架构与请求流</span></a>
+<a class="nav-link" href="../p2-forward-kv/"><span class="nav-part">P2.2</span><span>前向生成与 KV Cache</span></a>
+<a class="nav-link" href="../p2-http-batching/"><span class="nav-part">P2.3</span><span>并发服务与连续批处理</span></a>
+<a class="nav-link" href="../p2-paged-kv/"><span class="nav-part">P2.4</span><span>Paged KV 与显存管理</span></a>
+<a class="nav-link" href="../p2-radix-attention/"><span class="nav-part">P2.5</span><span>RadixAttention 前缀缓存</span></a>
+<a class="nav-link" href="../p2-tp-speculative/"><span class="nav-part">P2.6</span><span>张量并行与投机解码</span></a>
+<div class="sidebar-group-title">生产级 SGLang</div>
+<a class="nav-link" href="../p3-attn-quant/"><span class="nav-part">P3.1</span><span>注意力后端与低精度量化</span></a>
+<a class="nav-link" href="../p3-hicache-scale/"><span class="nav-part">P3.2</span><span>分层缓存与横向扩展</span></a>
+<a class="nav-link" href="../p3-pd-disagg/"><span class="nav-part">P3.3</span><span>Prefill/Decode 分离</span></a>
+<div class="sidebar-group-title">部署与工程实践</div>
+<a class="nav-link" href="../p4-deploy-profile/"><span class="nav-part">P4</span><span>部署、Profiling 与 PR</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 1.2 · Zero-to-SGLang 交互精学版</div>
+        <h1 class="chapter-title">GPU 硬件、核心数据结构与 Benchmark</h1>
+        <p class="chapter-subtitle">SM/HBM/Roofline、张量与队列结构、TTFT/TPOT 压测方法</p>
+        <div class="chapter-meta">
+          <span>参考：<a href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">datawhalechina/zero-to-sglang</a> &amp; <a href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">sgl-project/mini-sglang</a></span>
+        </div>
+      </header>
+      <article class="prose"><div class="guide-hero-grid">
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">01 · GPU 架构与 SIMT 执行模型</div>
+    <p>从 A100（GA100）的 GPC→TPC→SM 物理拓扑、Tensor Core 矩阵乘加与 2:4 稀疏，到 Warp 调度、分支发散与 HBM/SRAM 四级存储层次。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">02 · Roofline、CUDA Stream 与 Graph</div>
+    <p>用算术强度拐点量化 Prefill（GEMM）与 Decode（GEMV）硬件瓶颈，结合 <code>mini-sglang</code> 源码剖析双流异步重叠与 CUDA Graph 消除 Launch 开销。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">03 · KV Cache 与引擎核心数据结构</div>
+    <p>推导 KV Cache 数学来源与显存账本，直击多请求碎片痛点，全景拆解 <code>Req</code>、<code>Batch</code>、<code>MHAKVCache</code>、<code>RadixPrefixCache</code> 与 ZMQ 队列。</p>
+  </div>
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">04 · Serving Benchmark 与压测方法论</div>
+    <p>构建 TTFT / TPOT / ITL / Goodput 与 P99 尾延迟指标体系，掌握 Poisson 到达建模、<code>sglang.bench_serving</code> 四层工具链及 9 大压测误区。</p>
+  </div>
+</div>
+<p>要从零构建并优化高性能 LLM 推理引擎，必须同时打通三个底层维度：<strong>硬件执行底座（GPU）</strong>、<strong>内存与请求组织（数据结构）</strong>以及<strong>量化观测体系（Benchmark）</strong>。任何调度策略或内核优化的收益，最终都取决于它是否对齐了 GPU 的计算/访存边界、是否消除了 KV Cache 的碎片与冗余，以及能否在受控的压测基准上被复现验证。</p>
+<hr>
+<h2 id="01-gpu-架构基础从图形管线到-a100-计算底座"><span class="step-badge">01</span> GPU 架构基础：从图形管线到 A100 计算底座</h2>
+<h3 id="11-gpu-的演进与-cpu-gpu-设计哲学差异">1.1 GPU 的演进与 CPU / GPU 设计哲学差异</h3>
+<p>在通用计算（GPGPU）兴起之前，GPU 的核心任务是实时 3D 图形光栅化渲染。三维模型由海量三角形图元构成，显存中仅存储三角形顶点坐标，而边线插值与内部像素着色需要针对数百万个像素执行相互独立且结构一致的乘加运算。</p>
+<figure class="book-figure"><img src="../assets/images/part1/3-1-3D%E6%A8%A1%E5%9E%8B%E5%92%8C%E4%B8%89%E8%A7%92%E5%BD%A2%E7%9A%84%E8%AE%A1%E7%AE%97.png" alt="图 1. 3D 模型由大量三角形图元构成，顶点与像素插值天然具备大规模数据并行特征" loading="lazy" /><figcaption>图 1. 3D 模型由大量三角形图元构成，顶点与像素插值天然具备大规模数据并行特征</figcaption></figure>
+<p>这一负载特征驱动了 GPU 硬件架构从固定图形管线向通用并行计算平台的演进：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">演进阶段</th>
+<th style="text-align:left">时间</th>
+<th style="text-align:left">关键里程碑与架构特性</th>
+<th style="text-align:left">代表硬件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>纯显示与固定加速</strong></td>
+<td style="text-align:left">1980s–1998</td>
+<td style="text-align:left">IBM CGA/VGA 仅负责帧缓冲输出；1992 ATi Mach32、1994 3DLabs Glint300SX、1996 3dfx Voodoo 开启专用 3D 加速卡时代，各厂商接口割裂</td>
+<td style="text-align:left">ATi Mach32 / Voodoo</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>GPU 正式定义</strong></td>
+<td style="text-align:left">1999</td>
+<td style="text-align:left">NVIDIA 发布 GeForce 256，首次提出 <strong>GPU</strong> 概念，集成硬件 T&amp;L（坐标变换与光照），单芯片接管 80% 以上 3D 计算</td>
+<td style="text-align:left">GeForce 256</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>可编程与统一渲染</strong></td>
+<td style="text-align:left">2001–2012</td>
+<td style="text-align:left">2001 DirectX 8 引入可编程着色器；2006 G80（Tesla 架构）合并顶点/像素着色器为<strong>统一渲染架构</strong>并发布 <strong>CUDA</strong>，开启 GPGPU 时代；随后 Fermi（FP64/ECC）、Kepler（高能效）持续演进</td>
+<td style="text-align:left">GeForce 8800 GTX / GTX 280 / GTX 480 / GTX 680</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>深度学习与 AI 引擎</strong></td>
+<td style="text-align:left">2012–至今</td>
+<td style="text-align:left">2012 AlexNet 验证 GPU 训练深度神经网络的压倒性算力优势；Volta 起引入专用 <strong>Tensor Core</strong>，围绕 CUDA/cuDNN 构建起现代 LLM 训练与推理底座</td>
+<td style="text-align:left">V100 / A100 / H100 / B200</td>
+</tr>
+</tbody>
+</table></div>
+<figure class="book-figure"><img src="../assets/images/part1/3-2-GPU%E5%92%8CCPU%E7%9A%84%E7%BB%93%E6%9E%84.png" alt="图 2. CPU 与 GPU 晶体管预算分配对比：控制与缓存主导 vs 计算单元（ALU）主导" loading="lazy" /><figcaption>图 2. CPU 与 GPU 晶体管预算分配对比：控制与缓存主导 vs 计算单元（ALU）主导</figcaption></figure>
+<p>CPU 与 GPU 在架构上没有绝对优劣，而是针对<strong>单任务低延迟</strong>与<strong>大批量高吞吐</strong>两种截然不同的目标分配芯片面积（晶体管预算）：</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>CPU：延迟优化（Latency-Oriented）</h4>
+    <ul>
+      <li><strong>芯片面积分配</strong>：大量晶体管投入复杂的控制逻辑（分支预测、乱序执行、推测执行）与多级大容量缓存（L1/L2/L3）。</li>
+      <li><strong>核心规模</strong>：通常 4–64 个重型核心，单核单线程时钟频率与 IPC 极高。</li>
+      <li><strong>擅长负载</strong>：强依赖复杂条件分支、串行控制流与低延迟响应的任务（如推理引擎中的 HTTP 路由、分词、Scheduler 调度决策）。</li>
+    </ul></div>
+<div class="compare-card"><h4>GPU：吞吐优化（Throughput-Oriented）</h4>
+    <ul>
+      <li><strong>芯片面积分配</strong>：仅保留极简控制单元，将绝大多数面积铺设给数千个算术逻辑单元（ALU）与专用矩阵乘法单元（Tensor Core）。</li>
+      <li><strong>核心规模</strong>：如 A100 拥有 6,912 个 FP32 CUDA 核心与 432 个 Tensor Core，以<strong>流式多处理器（SM）</strong>为基本扩展单元。</li>
+      <li><strong>擅长负载</strong>：深度学习中的密集矩阵乘加（GEMM/GEMV）；通过海量硬件线程零开销切换隐藏访存延迟，追求整批任务的总完成时间最短。</li>
+    </ul></div>
+</div>
+<h3 id="12-a100ga100物理形态与芯片拓扑">1.2 A100（GA100）物理形态与芯片拓扑</h3>
+<p>以数据中心主力卡 <strong>NVIDIA A100 PCIe 80GB</strong> 为例（双槽全高长 267 mm、300 W TDP、被动散热、无视频输出接口），拆解从板卡到芯片内部的物理组织：</p>
+<figure class="book-figure"><img src="../assets/images/part1/3-3-A100-80GB-PCB.svg" alt="图 3. A100 80GB PCIe 拆除散热器后的 PCB 正面，标注 GA100 GPU 裸片、HBM2e 显存堆栈、PCIe 4.0 x16 金手指与 NVLink 桥接接口（摄影：Stas Bekman，2022）" loading="lazy" /><figcaption>图 3. A100 80GB PCIe 拆除散热器后的 PCB 正面，标注 GA100 GPU 裸片、HBM2e 显存堆栈、PCIe 4.0 x16 金手指与 NVLink 桥接接口（摄影：Stas Bekman，2022）</figcaption></figure>
+<ul>
+<li><strong>封装与互连</strong>：中央 GA100 裸片采用 7 nm 工艺、集成 542 亿晶体管、面积 826 $\text{mm}^2$，周围紧邻的 <strong>HBM2e 显存堆栈</strong>通过同一封装内的硅中介层（Silicon Interposer）高密度互连；下沿通过 <strong>PCIe 4.0 x16</strong> 与主机 CPU 通信，上沿提供三组 <strong>NVLink</strong> 桥接接口用于多卡高速张量并行（TP）通信。</li>
+<li><strong>芯片分拣（Chip Binning）</strong>：完整 GA100 设计包含 <strong>8 个 GPC、64 个 TPC、128 个 SM</strong> 与 6 个 HBM2 堆栈。由于 542 亿晶体管芯片难以保证 100% 良率，量产 A100 80GB 屏蔽了 1 个 GPC 及另外 2 个 TPC（共屏蔽 20 个 SM）和 1 个 HBM 堆栈，实际启用 <strong>7 个 GPC、54 个 TPC、108 个 SM</strong> 与 5 个活跃 HBM2e 堆栈。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part1/3-4-GPU%E6%A0%B8%E5%BF%83%E7%9A%84%E6%9E%B6%E6%9E%84.png" alt="图 4. 完整 GA100 芯片架构拓扑（8 GPC / 128 SM）；量产 A100 启用 108 个 SM" loading="lazy" /><figcaption>图 4. 完整 GA100 芯片架构拓扑（8 GPC / 128 SM）；量产 A100 启用 108 个 SM</figcaption></figure>
+<p>自顶向下，A100 80GB 的四级物理层级为：</p>
+<ol>
+<li><strong>GPC（Graphics Processing Cluster）</strong>：7 个；</li>
+<li><strong>TPC（Texture Processing Cluster）</strong>：每个 GPC 含 7 或 8 个，共 54 个；</li>
+<li><strong>SM（Streaming Multiprocessor，流式多处理器）</strong>：每个 TPC 含 2 个，共 <strong>108 个</strong>；</li>
+<li><strong>计算核心</strong>：每个 SM 含 64 个 FP32 CUDA 核心（+ 64 个 INT32 核心、32 个 FP64 核心）和 4 个第三代 Tensor Core，全卡合计 <strong>6,912 个 FP32 CUDA 核心</strong>与 <strong>432 个 Tensor Core</strong>。</li>
+</ol>
+<figure class="book-figure"><img src="../assets/images/part1/3-5-SM%E7%9A%84%E6%9E%B6%E6%9E%84.png" alt="图 5. A100 单个 SM（流式多处理器）内部微架构：4 个处理分区、4 个 Warp 调度器、CUDA Core、Tensor Core、256 KB 寄存器文件与 192 KB L1/共享内存" loading="lazy" /><figcaption>图 5. A100 单个 SM（流式多处理器）内部微架构：4 个处理分区、4 个 Warp 调度器、CUDA Core、Tensor Core、256 KB 寄存器文件与 192 KB L1/共享内存</figcaption></figure>
+<p>SM 是 GPU 中将逻辑线程块映射到物理硬件并独立执行调度的原子单元。A100 每个 SM 内部划分为 <strong>4 个对称分区</strong>，每个分区配备 1 个 Warp 调度器、1 个指令分发单元、16 个 FP32 + 16 个 INT32 + 8 个 FP64 CUDA 核心以及 1 个第三代 Tensor Core，每时钟周期可并行发射 4 条独立指令给不同 Warp；4 个分区共享 SM 内 <strong>192 KB 的 L1 缓存 / 共享内存（Shared Memory）</strong>，并拥有 <strong>256 KB 寄存器文件</strong>。</p>
+<h3 id="13-tensor-core矩阵乘加与-24-结构化稀疏">1.3 Tensor Core：矩阵乘加与 2:4 结构化稀疏</h3>
+<p>通用 CUDA 核心一次指令执行标量乘加（FMA），而 <strong>Tensor Core</strong> 是专为深度学习矩阵乘加（MMA，Matrix Multiply-Accumulate，即 $D = A \times B + C$）设计的专用电路。它采用 <strong>Warp-Level</strong> 协同编程模型：单个 Warp 内的 32 个线程共同将数据从显存/共享内存加载至寄存器，由 Tensor Core 在极少时钟周期内完成整块子矩阵乘加。</p>
+<p>A100 第三代 Tensor Core 引入了 <strong>TF32</strong>（8 位指数 + 10 位尾数，兼具 FP32 动态范围与 FP16 尾数精度，FP32 累加）以及 <strong>2:4 结构化稀疏（Structured Sparsity）</strong>——要求权重矩阵每连续 4 个元素中至少有 2 个为 0。硬件加载时自动按压缩格式仅读取非零值与 2-bit 索引，直接跳过零值乘加，使等效吞吐翻倍：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">数值精度</th>
+<th style="text-align:left">稠密（Dense）峰值算力</th>
+<th style="text-align:left">2:4 结构化稀疏峰值算力</th>
+<th style="text-align:left">典型用途与说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>INT8</strong></td>
+<td style="text-align:left">624 TOPS</td>
+<td style="text-align:left">1,248 TOPS</td>
+<td style="text-align:left">8 位整型低精度推理量化</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP16 / BF16</strong></td>
+<td style="text-align:left"><strong>312 TFLOPS</strong></td>
+<td style="text-align:left"><strong>624 TFLOPS</strong></td>
+<td style="text-align:left">LLM 训练与推理主力半精度（BF16 动态范围更稳）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>TF32</strong></td>
+<td style="text-align:left">156 TFLOPS</td>
+<td style="text-align:left">312 TFLOPS</td>
+<td style="text-align:left">FP32 输入自动加速，FP32 累加</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>FP64</strong></td>
+<td style="text-align:left">19.5 TFLOPS</td>
+<td style="text-align:left">19.5 TFLOPS（不支持稀疏）</td>
+<td style="text-align:left">高精度科学计算（消费级显卡通常阉割此单元）</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="02-simt-执行模型多级内存层次与-cuda-stream-graph"><span class="step-badge">02</span> SIMT 执行模型、多级内存层次与 CUDA Stream / Graph</h2>
+<h3 id="21-block-warp-thread-三级调度与-simt-模型">2.1 Block / Warp / Thread 三级调度与 SIMT 模型</h3>
+<p>当 CPU 启动一个 GPU Kernel 时，任务网格（Grid）按 <strong>Block → Warp → Thread</strong> 三级粒度逐层映射到硬件上执行：</p>
+<figure class="book-figure"><img src="../assets/images/part1/3-6-SM%E7%9A%84%E6%89%A7%E8%A1%8C.png" alt="图 6. SM 的执行模型：Grid 中的 Block 静态分配至各个 SM，SM 内部按 32 线程的 Warp 为单位由 SIMT 调度器分发执行" loading="lazy" /><figcaption>图 6. SM 的执行模型：Grid 中的 Block 静态分配至各个 SM，SM 内部按 32 线程的 Warp 为单位由 SIMT 调度器分发执行</figcaption></figure>
+<ul>
+<li><strong>Block（线程块）</strong>：程序员定义的线程组织单位。<strong>一个 Block 必须完整驻留在同一个 SM 上执行，不可跨 SM 拆分</strong>；Block 内所有线程共享分配给该 Block 的共享内存，并可通过 <code>__syncthreads()</code> 同步。</li>
+<li><strong>Warp（线程束）</strong>：SM 硬件调度的<strong>最小执行单位</strong>，固定由 <strong>32 个连续编号的线程</strong>组成。A100 每个 SM 最多同时驻留 <strong>64 个活跃 Warp</strong>（2,048 个线程），由 4 个 Warp 调度器各自管理 16 个 Warp。</li>
+<li><strong>Thread（线程）</strong>：最细粒度的执行单元，拥有<strong>私有寄存器</strong>（A100 每线程最多 255 个 32-bit 寄存器），通过 <code>threadIdx</code> 与 <code>blockIdx</code> 计算自身负责的数据索引。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part1/3-7-%E5%86%85%E5%AD%98%E6%A8%A1%E5%9E%8B.png" alt="图 7. 执行模型的内存可见性视图：Thread 独占寄存器，Block 内共享 Shared Memory，跨 Block 通信必须经由 Global Memory" loading="lazy" /><figcaption>图 7. 执行模型的内存可见性视图：Thread 独占寄存器，Block 内共享 Shared Memory，跨 Block 通信必须经由 Global Memory</figcaption></figure>
+<p>NVIDIA GPU 采用 <strong>SIMT（Single Instruction, Multiple Threads，单指令多线程）</strong> 执行模型：Warp 调度器取回一条指令并广播给 Warp 内 32 个线程，各线程在独立寄存器上操作各自数据。它与 CPU 的向量指令 <strong>SIMD（如 AVX-512）</strong> 存在本质差异：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left">SIMT（GPU）</th>
+<th style="text-align:left">SIMD（CPU AVX 等）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>执行粒度</strong></td>
+<td style="text-align:left">32 个逻辑独立线程，各自维护程序计数器（PC，Volta+ 独立线程调度）与私有寄存器状态</td>
+<td style="text-align:left">单条向量指令驱动固定宽度的向量通道，共享同一 PC</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>条件分支</strong></td>
+<td style="text-align:left"><strong>原生支持线程级分支</strong>（<code>if/else</code>、循环），由硬件掩码管理</td>
+<td style="text-align:left">需显式向量掩码或标量化处理，复杂分支编写困难</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>硬件调度</strong></td>
+<td style="text-align:left">硬件 Warp 调度器在零上下文切换开销下轮换活跃 Warp，掩盖访存延迟</td>
+<td style="text-align:left">依赖编译器向量化与 CPU 乱序执行窗口</td>
+</tr>
+</tbody>
+</table></div>
+<div class="intuition-box"><p class="box-label">核心机制 · Warp Divergence（线程束发散）与延迟隐藏</p>
+<ol>
+<li><strong>Warp Divergence</strong>：当同一 Warp 内的 32 个线程遇到条件分支（如 <code>if (tid % 2 == 0)</code>）并走向不同路径时，SM 无法在同一周期让两条指令同时执行，只能通过 <strong>Active Mask</strong> 先屏蔽不满足条件的线程执行 <code>if</code> 分支，再翻转掩码串行执行 <code>else</code> 分支。严重发散会使有效算力直接腰斩，因此高性能 CUDA/Triton Kernel 必须尽量保证同一 Warp 内控制流一致。</li>
+<li><strong>零开销 Warp 切换（Latency Hiding）</strong>：由于所有驻留 Warp 的寄存器上下文常驻 SM 片上寄存器文件，不需要像 CPU 那样压栈/出栈保存上下文。当 Warp A 发起 HBM 访存进入 stall 等待时，Warp 调度器在<strong>下一个时钟周期</strong>立刻切换发射就绪的 Warp B 指令，只要 SM 占用率（Occupancy）足够高，数百周期的显存延迟即可被完全隐藏。</li>
+</ol>
+</div>
+<h3 id="22-四级内存层次hbm-与片上-sram-的带宽延迟鸿沟">2.2 四级内存层次：HBM 与片上 SRAM 的带宽延迟鸿沟</h3>
+<p>受限于物理布线距离与芯片面积，GPU 内部构建了“越近越快但越贵越小、越远越大但越慢”的四级存储层次：</p>
+<figure class="book-figure"><img src="../assets/images/part1/3-8-GPU%E7%9A%84%E5%86%85%E5%AD%98%E6%A8%A1%E5%9E%8B.png" alt="图 8. GPU 四级存储层次的访问周期对比与 GA100 裸片物理布局（绿色为 SM、蓝色为片上 L2 缓存、边缘为 HBM2e PHY 物理接口电路）" loading="lazy" /><figcaption>图 8. GPU 四级存储层次的访问周期对比与 GA100 裸片物理布局（绿色为 SM、蓝色为片上 L2 缓存、边缘为 HBM2e PHY 物理接口电路）</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">存储层级</th>
+<th style="text-align:left">物理位置</th>
+<th style="text-align:left">A100 80GB 容量</th>
+<th style="text-align:left">典型带宽</th>
+<th style="text-align:left">访问延迟（参考 CS336）</th>
+<th style="text-align:left">管理方式与可见性</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Register File（寄存器文件）</strong></td>
+<td style="text-align:left">SM 内紧邻计算核心</td>
+<td style="text-align:left">256 KB / SM</td>
+<td style="text-align:left">片上最高（&gt;100 TB/s 级）</td>
+<td style="text-align:left">~0–1 周期</td>
+<td style="text-align:left">编译器自动分配；<strong>线程私有</strong>；单线程寄存器用量直接限制 SM 最大驻留 Warp 数</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>L1 Cache / Shared Memory（片上 SRAM）</strong></td>
+<td style="text-align:left">SM 内部</td>
+<td style="text-align:left">合计 192 KB / SM（Shared Memory 最高可配 164 KB）</td>
+<td style="text-align:left">~19 TB/s 级（全卡聚合）</td>
+<td style="text-align:left">L1 约 33 周期；Shared Memory 读/写 23 / 19 周期</td>
+<td style="text-align:left">L1 硬件自动管理；Shared Memory 显式编程（<code>__shared__</code>），<strong>Block 内共享</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>L2 Cache（二级缓存）</strong></td>
+<td style="text-align:left">GPU 裸片中央</td>
+<td style="text-align:left">40 MB（全卡共享）</td>
+<td style="text-align:left">~5 TB/s（约为 V100 的 2.3×）</td>
+<td style="text-align:left">~200 周期</td>
+<td style="text-align:left">硬件自动管理；<strong>所有 SM 共享的数据总枢纽</strong>，所有 HBM 访存必经 L2</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Global Memory（全局显存 HBM2e）</strong></td>
+<td style="text-align:left">GPU 裸片外、同封装硅中介层互连</td>
+<td style="text-align:left">80 GB</td>
+<td style="text-align:left"><strong>~2 TB/s</strong>（PCIe 80GB 约 1.94–2.0 TB/s）</td>
+<td style="text-align:left"><strong>~290 周期</strong></td>
+<td style="text-align:left">显式分配（<code>cudaMalloc</code>）；<strong>全卡所有线程可见</strong>，存放模型权重、KV Cache 与激活</td>
+</tr>
+</tbody>
+</table></div>
+<p>GPU 内存系统的设计同样服从吞吐优先原则，与 CPU 内存层次形成鲜明对比：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">特性</th>
+<th style="text-align:left">GPU（A100 80GB）</th>
+<th style="text-align:left">CPU（Xeon 级服务器处理器）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>主存带宽</strong></td>
+<td style="text-align:left">~2 TB/s（HBM2e）</td>
+<td style="text-align:left">数百 GB/s（DDR5 多通道）</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>片上缓存控制</strong></td>
+<td style="text-align:left"><strong>Shared Memory 手动管理</strong>（显式 Tiling 与合并访存）</td>
+<td style="text-align:left">L1/L2/L3 缓存对软件完全透明自动管理</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>每线程寄存器数</strong></td>
+<td style="text-align:left">最多 <strong>255 个</strong>（支持深度流水线与大 tile 累加）</td>
+<td style="text-align:left">x86-64 通用寄存器仅 16 个</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>延迟处理策略</strong></td>
+<td style="text-align:left">通过海量 Warp 切换<strong>隐藏延迟</strong></td>
+<td style="text-align:left">通过巨型多级缓存与硬件预取<strong>降低延迟</strong></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>一致性模型</strong></td>
+<td style="text-align:left">Block 内共享内存显式同步，跨 Block 弱一致性</td>
+<td style="text-align:left">硬件维护严格的全局缓存一致性协议（MESI 等）</td>
+</tr>
+</tbody>
+</table></div>
+<p class="takeaway"><strong>工程法则：</strong>HBM 访存（~290 周期）比片上 Shared Memory（~20 周期）慢一个数量级以上，而带宽更是相差近 10 倍。FlashAttention、算子融合（Kernel Fusion）与矩阵分块（Tiling）的本质完全一致：<strong>把数据从慢速 HBM 一次性搬进片上 SRAM/寄存器，在片上把乘加、Softmax、归一化全部算完再写回 HBM，最大化数据复用、最小化 HBM 读写字节数</strong>。</p>
+<h3 id="23-roofline-模型与-llm-推理在-gpu-上的执行流程">2.3 Roofline 模型与 LLM 推理在 GPU 上的执行流程</h3>
+<p><strong>Roofline 模型</strong>用<strong>算术强度（Arithmetic Intensity, $I$）</strong>把硬件峰值算力与显存带宽统一到同一张双对数坐标中，直接判定任意算子是受限于算力还是受限于带宽：</p>
+<div class="formula-card"><p class="box-label">公式推导 · 算术强度与 Roofline 拐点（Ridge Point）</p>
+<p>设某算子执行的总浮点运算量为 $\text{FLOPs}$，需要从 HBM 读写的总字节数为 $\text{Bytes}$，则其算术强度定义为：</p>
+<p>\[
+I = \frac{\text{FLOPs}}{\text{Bytes}} \quad (\text{单位：FLOPs/Byte})
+\]</p>
+<p>在峰值算力为 $P_{\text{peak}}$、HBM 带宽为 $\text{BW}_{\text{HBM}}$ 的 GPU 上，实际可达性能上限与硬件拐点 $I_{\text{ridge}}$ 为：</p>
+<p>\[
+P_{\text{achievable}} = \min\!\left(P_{\text{peak}},\; I \times \text{BW}_{\text{HBM}}\right), \qquad I_{\text{ridge}} = \frac{P_{\text{peak}}}{\text{BW}_{\text{HBM}}}
+\]</p>
+<p>代入 <strong>A100 PCIe 80GB（FP16/BF16 稠密）</strong> 参数：$P_{\text{peak}} = 312\text{ TFLOPS}$，$\text{BW}_{\text{HBM}} \approx 2.0\text{ TB/s}$：</p>
+<p>\[
+I_{\text{ridge}}^{\text{A100-FP16}} = \frac{312 \times 10^{12}}{2.0 \times 10^{12}} = 156\text{ FLOPs/Byte}
+\]</p>
+<ul>
+<li>当 $I < 156$ 时，算子处于斜坡区，性能被 HBM 带宽锁死（<strong>Memory-Bound</strong>）；</li>
+<li>当 $I \ge 156$ 时，算子处于平顶区，性能达到 Tensor Core 算力上限（<strong>Compute-Bound</strong>）。</li>
+</ul>
+</div>
+<p>考虑一层线性投影 $Y = X W$（$X \in \mathbb{R}^{M \times K}$，$W \in \mathbb{R}^{K \times N}$，FP16 每元素 2 字节，权重参数量远大于小批量激活）：</p>
+<ul>
+<li>计算量 $\text{FLOPs} = 2 M K N$；</li>
+<li>权重搬运量 $\text{Bytes} \approx 2 K N$（读取一次权重矩阵）；</li>
+<li>算术强度 $I \approx \frac{2 M K N}{2 K N} = M$（即参与该次矩阵乘法的 <strong>Token 总数</strong>！）。</li>
+</ul>
+<p>这一简单推导直接解释了 LLM 推理在 GPU 上的两阶段撕裂以及为何 LLM 推理离不开 GPU：</p>
+<ol>
+<li><strong>CPU-GPU 协作链路</strong>：模型加载时权重常驻 GPU HBM；请求到达后，CPU 完成分词并通过 PCIe 4.0 x16 发送 <code>token_ids</code>，随后发起 Kernel Launch 指定 Grid/Block 规模；GPU 调度器将输出矩阵分块（Tiling）派发至各 SM，SM 按 <strong>HBM → Shared Memory → 寄存器 → Tensor Core → 写回 HBM</strong> 完成全层前向，中间激活始终留在显存中。</li>
+<li><strong>Prefill vs Decode 的本质分野</strong>：</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">阶段</th>
+<th style="text-align:left">核心计算形式</th>
+<th style="text-align:left">有效矩阵行数 $M$</th>
+<th style="text-align:left">算术强度 vs 拐点</th>
+<th style="text-align:left">硬件瓶颈</th>
+<th style="text-align:left">典型优化方向</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Prefill（预填充）</strong></td>
+<td style="text-align:left">批量矩阵乘法（<strong>GEMM</strong>）</td>
+<td style="text-align:left">整段 Prompt 长度（如 $M = 1024$）</td>
+<td style="text-align:left">$I \gg I_{\text{ridge}}$（<strong>Compute-Bound</strong>）</td>
+<td style="text-align:left"><strong>Tensor Core 算力</strong></td>
+<td style="text-align:left">FlashAttention、Chunked Prefill、Prefix/Radix Caching、FP8 矩阵乘</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Decode（解码）</strong></td>
+<td style="text-align:left">矩阵-向量乘法（<strong>GEMV</strong>）或极瘦 GEMM</td>
+<td style="text-align:left">当前并发批大小 $B$（单请求 $M=1$）</td>
+<td style="text-align:left">$I \approx B \ll I_{\text{ridge}}$（<strong>Memory-Bound</strong>）</td>
+<td style="text-align:left"><strong>HBM 显存带宽</strong>（每步搬运全部权重 + 历史 KV Cache）</td>
+<td style="text-align:left">Continuous Batching 增大 $B$、KV Cache、W4/FP8 权重量化、投机解码、CUDA Graph</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="24-cuda-stream-与-cuda-graph消除-decode-的-cpu-气泡">2.4 CUDA Stream 与 CUDA Graph：消除 Decode 的 CPU 气泡</h3>
+<p>在 Decode 阶段，当 Batch Size 较小（如 $B \le 32$）或模型层数较多（32–80 层）时，单个 GPU Kernel 的执行时间往往只有 <strong>5–20 $\mu\text{s}$</strong>，而 Python 侧通过 PyTorch 调度一次 CUDA Kernel Launch 的开销也在 <strong>5–15 $\mu\text{s}$</strong> 量级。此时会出现严重的 <strong>CPU-Bound Launch 气泡</strong>：GPU 算完一个 Kernel 后空转等待 CPU 下发下一个 Kernel。现代推理引擎（包括 <code>mini-sglang</code> 与生产级 SGLang）通过 <strong>CUDA Stream</strong> 与 <strong>CUDA Graph</strong> 双管齐下彻底消除这一开销：</p>
+<ol>
+<li>
+<p><strong>CUDA Stream（异步执行流与多流重叠）</strong>：</p>
+<ul>
+<li>CUDA Stream 是 GPU 上按 FIFO 顺序执行的异步命令队列；不同 Stream 中的操作（如 H2D/D2H 数据拷贝与前向计算）可由硬件引擎并发重叠执行。</li>
+<li>在 <code>mini-sglang</code> 中，系统显式维护<strong>两条独立 CUDA Stream</strong>：
+<ul>
+<li><code>Engine.stream</code>（<code>minisgl/engine/engine.py</code>）：专职执行模型前向传播、采样与 <code>next_tokens_gpu.to(&quot;cpu&quot;, non_blocking=True)</code> 异步回传，并打点 <code>copy_done_event = torch.cuda.Event(); copy_done_event.record(self.stream)</code>；</li>
+<li><code>Scheduler.stream</code>（<code>minisgl/scheduler/scheduler.py</code>）：专职准备下一轮 Batch 的页表写入、输入索引搬运等元数据操作，通过 <code>self.engine.stream.wait_stream(self.stream)</code> 建立轻量级流间依赖，从而实现 <strong>Overlap Scheduling</strong>（GPU 计算第 $t$ 步的同时，CPU 异步准备第 $t+1$ 步元数据并处理第 $t-1$ 步输出）。</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>
+<p><strong>CUDA Graph（静态计算图录制与单次重放）</strong>：</p>
+<ul>
+<li><strong>核心原理</strong>：在服务启动预热阶段，将整个 Decode 前向步骤中数百个细碎 Kernel（RMSNorm、RoPE、QKV 投影、Attention、FFN、AllReduce）的启动序列与依赖关系录制（Capture）为一个不可变的 <code>torch.cuda.CUDAGraph</code> 对象；线上推理时 CPU 只需将新一批输入拷贝进固定的静态显存缓冲区，调用一次 <code>graph.replay()</code> 即可由 GPU 硬件调度器自主连续执行整张计算图，将数百次 CPU Launch 开销压缩为 <strong>1 次</strong>。</li>
+<li><strong>工程约束与对策</strong>：CUDA Graph 要求输入张量形状与显存地址完全静态不变，且不能包含动态 CPU-GPU 同步控制流。因此 <code>mini-sglang</code> 的 <code>GraphRunner</code>（<code>minisgl/engine/graph.py</code>）仅针对 <strong>Decode 阶段</strong>启用 CUDA Graph（Prefill 因序列总长高度动态变化而走 Eager 模式），并预录离散档位 <code>cuda_graph_bs = [1, 2, 4, 8, 16, ..., max_bs]</code>，运行时用 <code>dummy_req</code> 将任意真实 batch 向上补齐（Pad）到最近档位，同时通过 <code>pool = graph.pool()</code> 让所有档位共享同一块 CUDA Graph 内存池以节省显存。</li>
+</ul>
+</li>
+</ol>
+<details class="problem-details"><summary>点击展开：mini-sglang GraphRunner 与双流异步执行核心源码（engine/graph.py &amp; engine/engine.py）</summary><div class="details-body"><pre><code class="hljs language-python"><span class="hljs-comment"># 节选自 minisgl/engine/graph.py：静态缓冲区与离散档位 CUDA Graph 录制/重放</span>
+<span class="hljs-meta">@dataclass</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">GraphCaptureBuffer</span>:
+    input_ids: torch.Tensor   <span class="hljs-comment"># [max_graph_bs], 固定显存地址</span>
+    out_loc: torch.Tensor     <span class="hljs-comment"># [max_graph_bs], KV Cache 写入槽位</span>
+    positions: torch.Tensor   <span class="hljs-comment"># [max_graph_bs], RoPE 位置索引</span>
+    logits: torch.Tensor      <span class="hljs-comment"># [max_graph_bs, vocab_size]</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">copy_from</span>(<span class="hljs-params">self, batch: Batch</span>) -&gt; <span class="hljs-literal">None</span>:
+        _<span class="hljs-built_in">slice</span> = <span class="hljs-built_in">slice</span>(batch.padded_size)
+        <span class="hljs-variable language_">self</span>.input_ids[_<span class="hljs-built_in">slice</span>] = batch.input_ids
+        <span class="hljs-variable language_">self</span>.out_loc[_<span class="hljs-built_in">slice</span>] = batch.out_loc
+        <span class="hljs-variable language_">self</span>.positions[_<span class="hljs-built_in">slice</span>] = batch.positions
+
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">GraphRunner</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_capture_graphs</span>(<span class="hljs-params">self, max_seq_len: <span class="hljs-built_in">int</span>, vocab_size: <span class="hljs-built_in">int</span>, model: BaseLLMModel</span>):
+        pool = <span class="hljs-literal">None</span>
+        <span class="hljs-comment"># 从大到小录制（如 160, 152, ..., 8, 4, 2, 1），复用同一个 memory pool</span>
+        <span class="hljs-keyword">for</span> bs <span class="hljs-keyword">in</span> <span class="hljs-built_in">sorted</span>(<span class="hljs-variable language_">self</span>.graph_bs_list, reverse=<span class="hljs-literal">True</span>):
+            graph = torch.cuda.CUDAGraph()
+            batch = Batch(reqs=[<span class="hljs-variable language_">self</span>.dummy_req] * bs, phase=<span class="hljs-string">&quot;decode&quot;</span>)
+            batch.padded_reqs = batch.reqs
+            <span class="hljs-variable language_">self</span>.attn_backend.prepare_for_capture(batch)
+            <span class="hljs-variable language_">self</span>.buffer.set_batch(batch)
+            <span class="hljs-keyword">with</span> get_global_ctx().forward_batch(batch):
+                <span class="hljs-variable language_">self</span>.buffer.logits[:bs] = model.forward()  <span class="hljs-comment"># 先 warmup 一次</span>
+                <span class="hljs-keyword">with</span> torch.cuda.graph(graph, pool=pool, stream=<span class="hljs-variable language_">self</span>.stream):
+                    <span class="hljs-variable language_">self</span>.buffer.logits[:bs] = model.forward()
+            <span class="hljs-keyword">if</span> pool <span class="hljs-keyword">is</span> <span class="hljs-literal">None</span>:
+                pool = graph.pool()  <span class="hljs-comment"># 共享内存池，避免多图重复占显存</span>
+            <span class="hljs-variable language_">self</span>.graph_map[bs] = graph
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">replay</span>(<span class="hljs-params">self, batch: Batch</span>) -&gt; torch.Tensor:
+        <span class="hljs-variable language_">self</span>.buffer.copy_from(batch)                   <span class="hljs-comment"># 仅原地拷贝输入元数据</span>
+        g = <span class="hljs-variable language_">self</span>.graph_map[batch.padded_size]
+        <span class="hljs-variable language_">self</span>.attn_backend.prepare_for_replay(batch)    <span class="hljs-comment"># 更新 Attention 静态 metadata</span>
+        g.replay()                                     <span class="hljs-comment"># 单次 CPU 调用触发全层 GPU 计算</span>
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.buffer.logits[: batch.size]        <span class="hljs-comment"># 切出有效请求（丢弃 dummy padding）</span>
+</code></pre>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 节选自 minisgl/engine/engine.py：Engine.forward_batch 的流执行与异步 D2H 拷贝</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">forward_batch</span>(<span class="hljs-params">self, batch: Batch, args: BatchSamplingArgs</span>) -&gt; ForwardOutput:
+    <span class="hljs-keyword">assert</span> torch.cuda.current_stream() == <span class="hljs-variable language_">self</span>.stream
+    <span class="hljs-keyword">with</span> <span class="hljs-variable language_">self</span>.ctx.forward_batch(batch):
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.graph_runner.can_use_cuda_graph(batch):
+            logits = <span class="hljs-variable language_">self</span>.graph_runner.replay(batch)
+        <span class="hljs-keyword">else</span>:
+            logits = <span class="hljs-variable language_">self</span>.model.forward()
+
+    <span class="hljs-keyword">for</span> req <span class="hljs-keyword">in</span> batch.reqs:
+        req.complete_one()
+
+    next_tokens_gpu = <span class="hljs-variable language_">self</span>.sampler.sample(logits[: batch.size], args).to(torch.int32)
+    next_tokens_cpu = next_tokens_gpu.to(<span class="hljs-string">&quot;cpu&quot;</span>, non_blocking=<span class="hljs-literal">True</span>)  <span class="hljs-comment"># 异步 D2H 拷贝</span>
+    copy_done_event = torch.cuda.Event()
+    copy_done_event.record(<span class="hljs-variable language_">self</span>.stream)                             <span class="hljs-comment"># 记录完成事件，无阻塞同步</span>
+    <span class="hljs-keyword">return</span> ForwardOutput(next_tokens_gpu, next_tokens_cpu, copy_done_event)
+</code></pre>
+</div></details>
+<hr>
+<h2 id="03-推理的核心数据结构kv-cache-原理与显存账本"><span class="step-badge">03</span> 推理的核心数据结构：KV Cache 原理与显存账本</h2>
+<p>明确了 GPU 硬件的算力与显存边界后，下一步是审视 LLM 推理中最核心、最消耗显存的动态状态——<strong>KV Cache</strong>。在长上下文（32K–1M tokens）与高并发 Agent 场景下，KV Cache 往往迅速超越模型权重，成为制约最大并发与系统吞吐的首要瓶颈。</p>
+<h3 id="31-attention-机制中的-kv-cache-来源与作用">3.1 Attention 机制中的 KV Cache 来源与作用</h3>
+<p>在 Transformer 每一层的自注意力计算中，位置 $t$ 的隐藏状态 $h_t$ 经线性投影得到三个向量：</p>
+<p>\[
+q_t = h_t W_q, \quad k_t = h_t W_k, \quad v_t = h_t W_v
+\]</p>
+<ul>
+<li><strong>Query ($q_t$)</strong>：当前 token 向历史上下文发起检索的查询向量，仅用于本步注意力打分，后续生成不再复用，因此<strong>无需缓存</strong>。</li>
+<li><strong>Key ($k_t$)</strong> 与 <strong>Value ($v_t$)</strong>：分别编码每个 token 的索引特征与内容语义；在因果注意力（Causal Attention）下，后续所有位置 $t' > t$ 的生成都要反复读取此前全部历史 token 的 $K_{1:t}$ 与 $V_{1:t}$。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part1/4-1-KVCache%E7%9A%84%E6%9D%A5%E6%BA%90Prefill.png" alt="图 9. Prefill 阶段：一次性并行计算整个 Prompt 序列的 Q、K、V，并将每层的初始 K、V 写入 KV Cache" loading="lazy" /><figcaption>图 9. Prefill 阶段：一次性并行计算整个 Prompt 序列的 Q、K、V，并将每层的初始 K、V 写入 KV Cache</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/part1/4-2-KVCache%E7%9A%84%E6%9D%A5%E6%BA%90Decode.png" alt="图 10. Decode 阶段：每步仅计算新生成 token 的 q、k、v，将新 k、v 追加到历史缓存，再与全部历史 K、V 执行因果注意力" loading="lazy" /><figcaption>图 10. Decode 阶段：每步仅计算新生成 token 的 q、k、v，将新 k、v 追加到历史缓存，再与全部历史 K、V 执行因果注意力</figcaption></figure>
+<p>由于 Transformer 共 $L$ 层且每层投影矩阵 $(W_k^{(\ell)}, W_v^{(\ell)})$ 独立，KV Cache 必须按层分别保存：</p>
+<p>\[
+\text{KV Cache} = \left[\left(K^{(1)}, V^{(1)}\right),\; \left(K^{(2)}, V^{(2)}\right),\; \dots,\; \left(K^{(L)}, V^{(L)}\right)\right]
+\]</p>
+<p>当解码推进到第 $t+1$ 步时，引擎仅对新 token 执行一次 embedding 与线性投影，将 $k_{t+1}, v_{t+1}$ 追加至缓存并完成注意力计算：</p>
+<p>\[
+K_{1:t+1} = \text{concat}(K_{1:t}, k_{t+1}), \quad V_{1:t+1} = \text{concat}(V_{1:t}, v_{t+1})
+\]</p>
+<p>\[
+o_{t+1} = \text{softmax}\!\left(\frac{q_{t+1} K_{1:t+1}^\top}{\sqrt{d_h}}\right) V_{1:t+1}
+\]</p>
+<p>若不缓存历史 $(K, V)$，每生成一个新 token 都必须把长度为 $t$ 的全部历史重新过一遍所有层的 $W_k, W_v$ 投影与前序 FFN，单步计算复杂度从 $O(t)$ 恶化为 $O(t^2)$，整句生成复杂度从 $O(N^2)$ 恶化为 $O(N^3)$。KV Cache 用<strong>空间换时间</strong>，把历史 token 的状态计算复用率提升至 100%。</p>
+<h3 id="32-kv-cache-完整生命周期与数值手算推演">3.2 KV Cache 完整生命周期与数值手算推演</h3>
+<p>一次推理请求中，KV Cache 经历完整的四阶段生命周期：</p>
+<p>\[
+\text{显存槽位分配} \longrightarrow \text{Prefill 批量写入（命中前缀则跳过计算）} \longrightarrow \text{Decode 逐字读取与追加} \longrightarrow \text{释放归还空闲池或保留供后续复用}
+\]</p>
+<ul>
+<li><strong>请求结束与回收</strong>：当生成 EOS、触发 <code>max_tokens</code> 或客户端取消时，引擎递减该请求所引用物理页/块（Page/Block）的引用计数；若未启用前缀缓存，引用归零的物理页立即归还全局空闲池；若启用 Prefix Caching / RadixAttention，则该批物理页继续驻留在缓存树中等待后续请求复用，直至显存紧张时按 LRU 策略淘汰。</li>
+</ul>
+<details class="problem-details"><summary>点击展开：极简 1 层单头模型数值手算——从 &quot;I love AI&quot; 到生成 &quot;very&quot; 的完整 KV Cache 生命周期</summary><div class="details-body"><p>设定词表大小 $V=10$，隐藏维度 $d_h=4$，1 层单头注意力，为凸显数据流设 $W_Q = W_K = W_V = I_4$ 并省略 RoPE/RMSNorm/FFN。</p>
+<p><strong>1. Prefill 阶段（输入 Prompt：<code>&quot;I love AI&quot;</code>，3 个 token）</strong></p>
+<p>输入嵌入矩阵 $X \in \mathbb{R}^{3 \times 4}$ 为：</p>
+<p>\[
+X = Q_{1:3} = K_{1:3} = V_{1:3} =
+\begin{bmatrix}
+1 & 0 & 1 & 0 \\
+0 & 1 & 1 & 0 \\
+1 & 1 & 0 & 1
+\end{bmatrix}
+\]</p>
+<p>引擎将 $K_{1:3}, V_{1:3}$ 写入初始 KV Cache，随后施加因果掩码 $M$（上三角为 $-\infty$）并除以 $\sqrt{d_h} = 2$：</p>
+<p>\[
+S = \frac{Q K^\top}{\sqrt{4}} + M =
+\begin{bmatrix}
+1 & -\infty & -\infty \\
+0.5 & 1 & -\infty \\
+0.5 & 0.5 & 1.5
+\end{bmatrix}
+\]</p>
+<p>逐行 Softmax 得到注意力权重矩阵 $A$，再乘以 $V$ 得到注意力输出 $O$：</p>
+<p>\[
+A = \text{softmax}(S) =
+\begin{bmatrix}
+1 & 0 & 0 \\
+0.378 & 0.622 & 0 \\
+0.212 & 0.212 & 0.576
+\end{bmatrix}, \qquad
+O = A V =
+\begin{bmatrix}
+1 & 0 & 1 & 0 \\
+0.378 & 0.622 & 1 & 0 \\
+0.788 & 0.788 & 0.424 & 0.576
+\end{bmatrix}
+\]</p>
+<p>预测第一个输出 token <strong>仅使用最后一个位置</strong>的隐藏状态 $h_3$，经 LM Head $z = W_{\mathrm{LM}} h_3 + b \in \mathbb{R}^{10}$ 与 Softmax 后得到候选概率（如 <code>very</code>: 0.63、<code>models</code>: 0.12、<code>great</code>: 0.08、<code>are</code>: 0.05），贪心解码输出第 4 个 token <code>&quot;very&quot;</code>。</p>
+<p><strong>2. Decode 阶段（第 1 步解码）</strong></p>
+<p>将离散 token id <code>&quot;very&quot;</code> 重新查表 embedding（<strong>注意：输入是 token id 的新 embedding，而非上一步的 $h_3$</strong>），假设得到 $x_4 = [0.82,\; 0.726,\; 0.548,\; 0]$。计算 $q_4 = k_4 = v_4 = x_4$ 后追加到历史 KV Cache：</p>
+<p>\[
+K_{1:4} = V_{1:4} =
+\begin{bmatrix}
+1 & 0 & 1 & 0 \\
+0 & 1 & 1 & 0 \\
+1 & 1 & 0 & 1 \\
+0.82 & 0.726 & 0.548 & 0
+\end{bmatrix}
+\]</p>
+<p>单行 Query $q_4$ 与 $K_{1:4}$ 计算注意力（Decode 单步只有 1 个当前位置，自然可见所有历史与自身，<strong>无需因果掩码</strong>）：</p>
+<p>\[
+a_4 = \text{softmax}\!\left(\frac{q_4 K_{1:4}^\top}{\sqrt{4}}\right), \qquad o_4 = a_4 V_{1:4}
+\]</p>
+<p>此后每步循环 $\text{新 token id} \to \text{embedding} \to q_t,k_t,v_t \to \text{追加 } k_t,v_t \to q_t \text{ 读取历史 KV} \to \text{采样下一 token}$，直至 EOS 或达到最大长度。</p>
+</div></details>
+<h3 id="33-kv-cache-显存占用公式与真实模型测算">3.3 KV Cache 显存占用公式与真实模型测算</h3>
+<div class="formula-card"><p class="box-label">公式推导 · KV Cache 理论稠密显存账本</p>
+<p>定义模型与负载符号：$B$ 为并发请求数（Batch Size）、$T_b$ 为第 $b$ 个请求的输入长度、$l_b$ 为其 Decode 生成长度、$L$ 为 Transformer 层数、$n_{\mathrm{kv}}$ 为每层 KV 头数（GQA/MQA 下显著小于 Query 头数）、$d_h$ 为单头维度、$s$ 为元素字节数（FP16/BF16 为 2 B，FP8 为 1 B）。</p>
+<p>单个 Token 在全模型各层占用的 KV 字节数为（因子 $2$ 对应 K 和 V 两份张量）：</p>
+<p>\[
+\text{Bytes}_{\text{per-token}} = 2 \times L \times n_{\mathrm{kv}} \times d_h \times s
+\]</p>
+<ul>
+<li><strong>Prefill 结束时总占用</strong>（等长 $T$ 与变长 $T_b$）：</li>
+</ul>
+<p>\[
+\text{KV}_{\text{prefill}} = B \cdot T \cdot (2 L n_{\mathrm{kv}} d_h s) \quad \Longleftrightarrow \quad \text{KV}_{\text{prefill}}^{\text{var}} = (2 L n_{\mathrm{kv}} d_h s) \sum_{b=1}^{B} T_b
+\]</p>
+<ul>
+<li><strong>Decode 阶段新增与生成结束总占用</strong>（生成长度 $l_b$）：</li>
+</ul>
+<p>\[
+\text{KV}_{\text{decode\_add}} = (2 L n_{\mathrm{kv}} d_h s) \sum_{b=1}^{B} l_b, \qquad \text{KV}_{\text{total}} = (2 L n_{\mathrm{kv}} d_h s) \sum_{b=1}^{B} (T_b + l_b)
+\]</p>
+</div>
+<p>以真实模型 <strong>Qwen3-4B-Thinking-2507</strong>（$L=36$、$n_{\mathrm{kv}}=8$、$d_h=128$、BF16 $s=2$ B）为例进行精确账本核算：</p>
+<ul>
+<li><strong>单 token 增量</strong>：$2 \times 36 \times 8 \times 128 \times 2 = 147{,}456\text{ B} = 144\text{ KiB} \approx 0.141\text{ MiB/token}$。</li>
+<li><strong>短请求示例（$B=1, T=100, l=200$）</strong>：
+<ul>
+<li>Prefill 结束：$100 \times 147{,}456\text{ B} = 14{,}745{,}600\text{ B} \approx 14.06\text{ MiB}$；</li>
+<li>Decode 第 1 步后：$101 \times 147{,}456\text{ B} \approx 14.20\text{ MiB}$；</li>
+<li>Decode 200 步结束：$300 \times 147{,}456\text{ B} \approx 42.19\text{ MiB}$。</li>
+</ul>
+</li>
+<li><strong>长上下文与并发冲击</strong>：当单请求上下文拉长至 4K 时 KV 占用约 <strong>$0.56\text{ GiB}$</strong>；拉长至 32K 时飙升至 <strong>$4.50\text{ GiB}$</strong>；若同时并发 8 条 32K 请求，仅 KV Cache 就消耗 <strong>$36.0\text{ GiB}$</strong>，是该模型 BF16 权重体积（$2 \times 4 \times 10^9\text{ B} \approx 7.45\text{ GiB}$）的近 <strong>5 倍</strong>！</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part1/4-2-%E5%8D%95%E8%AF%B7%E6%B1%82%E4%B8%AD%E4%B8%8D%E5%90%8CPrompt%E4%B8%ADKVCache%E5%8D%A0%E6%AF%94.png" alt="图 11. 单请求（B=1）下 Qwen3-4B-Thinking-2507 在不同上下文长度时的 KV Cache 与权重显存占比演变" loading="lazy" /><figcaption>图 11. 单请求（B=1）下 Qwen3-4B-Thinking-2507 在不同上下文长度时的 KV Cache 与权重显存占比演变</figcaption></figure>
+<blockquote>
+<p><strong>为何 KV Cache 比中间激活值（Activations）更具显存杀伤力？</strong>
+推理前向中的中间激活值是<strong>层内临时工作区</strong>，在算子融合与 FlashAttention 优化下，算完当前层即可复用或释放，驻留量与层数 $L$ 无关；而 KV Cache 是<strong>跨所有层、跨全部 Decode 步持久驻留的历史状态</strong>，随并发数 $B$ 与总序列长度 $(T+l)$ 严格线性膨胀。</p>
+</blockquote>
+<h3 id="34-多请求并发下-naive-连续显存管理的四大瓶颈">3.4 多请求并发下 Naive 连续显存管理的四大瓶颈</h3>
+<p>若在多请求服务中仍沿用“为每个请求单独 <code>malloc</code> 一块连续显存张量”的朴素方案，系统会立即撞上四面高墙：</p>
+<ol>
+<li><strong>内部预留浪费与外部显存碎片</strong>：请求最终生成长度在到达时未知。若按 <code>max_seq_len</code> 预分配连续块，绝大多数未生成的槽位长期空置（内部碎片高达 60%–80%）；若按需动态扩容，不同生命周期请求释放后留下的非连续空洞无法拼合（外部碎片），且扩容还会触发昂贵的显存重分配与整段拷贝。</li>
+<li><strong>无法跨请求共享公共前缀</strong>：高并发服务中大量请求共享相同的 System Prompt、Few-Shot 示例或长文档上下文；独立连续张量迫使每个请求重复计算并重复存储完全相同的历史 KV。</li>
+<li><strong>调度、抢占与回收复杂度失控</strong>：请求动态到达、退出、显存不足时的抢占换出（Preemption）与恢复需要精细追踪每段分散显存的地址与长度，搬移开销极高。</li>
+<li><strong>与 Continuous Batching 格格不入</strong>：连续批处理要求每步 Decode 动态插入新请求、剔除已完成请求；若注意力 Kernel 依赖规则矩形张量，则必须按批内最长序列做 Padding（浪费算力与显存），若强行紧凑重排又会引入额外的 Gather/Scatter 数据搬移。</li>
+</ol>
+<hr>
+<h2 id="04-从抽象到引擎mini-sglang-五大核心数据结构全景"><span class="step-badge">04</span> 从抽象到引擎：mini-sglang 五大核心数据结构全景</h2>
+<p>为彻底解决上述痛点，现代 LLM 推理引擎将“请求元数据”、“物理 KV 显存池”、“虚拟-物理映射页表”、“前缀索引树”和“跨进程消息队列”完全解耦。下面直接对照 <strong><code>mini-sglang</code> 真实源码</strong>（并标注生产级 SGLang 的对应组件），拆解推理引擎的五大核心数据结构。</p>
+<h3 id="41-req-与-batch请求状态机与-ragged-batchminisglcorepy">4.1 <code>Req</code> 与 <code>Batch</code>：请求状态机与 Ragged Batch（<code>minisgl/core.py</code>）</h3>
+<ul>
+<li><strong><code>Req</code>（单个请求的状态描述符）</strong>：保存 CPU 侧的 <code>input_ids</code>、采样配置 <code>SamplingParams</code>（<code>temperature</code>、<code>top_k</code>、<code>top_p</code>、<code>ignore_eos</code>、<code>max_tokens</code>）、该请求在全局页表中的行号 <code>table_idx</code>、前缀缓存句柄 <code>cache_handle</code>，以及三个核心长度指针：
+<ul>
+<li><code>cached_len</code>：已完成计算并写入 KV Cache 的前缀长度；</li>
+<li><code>device_len</code>：当前待计算推进到的目标长度（Prefill 时为 Prompt 长度或 Chunk 边界，每完成一步 <code>complete_one()</code> 后更新为 <code>cached_len = device_len; device_len += 1</code>）；</li>
+<li><code>max_device_len</code>：最大允许总长度（<code>len(input_ids) + output_len</code>）。</li>
+<li>始终维持严格不变量：$0 \le \text{cached\_len} < \text{device\_len} \le \text{max\_device\_len}$，由此派生出本步需计算的未命中长度 <code>extend_len = device_len - cached_len</code> 与剩余生成预算 <code>remain_len = max_device_len - device_len</code>。</li>
+</ul>
+</li>
+<li><strong><code>Batch</code> 与 <code>Context</code>（无 Padding 的扁平批次抽象）</strong>：<code>Batch</code> 封装当前步的 <code>reqs</code> 列表与阶段标识 <code>phase: Literal[&quot;prefill&quot;, &quot;decode&quot;]</code>。为消除变长请求间的 Padding 浪费，<code>input_ids</code>、<code>positions</code> 与 KV 写入物理槽位 <code>out_loc</code> 全部压平为 <strong>1D Ragged Tensor</strong>（所有请求的有效 token 首尾拼接）；同时保留 <code>padded_reqs</code> 用于 Decode CUDA Graph 的静态档位对齐，并挂载注意力后端生成的 <code>attn_metadata</code>。全局单例 <code>Context</code> 持有 <code>page_table</code>、<code>kv_cache</code> 与后端实例，通过上下文管理器 <code>ctx.forward_batch(batch)</code> 向每一层透明暴露当前批次。</li>
+</ul>
+<h3 id="42-token-poolpaged-kv-pool-与-page-tablemhapoolpy-tablepy-cachepy">4.2 Token Pool、Paged KV Pool 与 Page Table（<code>mha_pool.py</code> / <code>table.py</code> / <code>cache.py</code>）</h3>
+<p>推理引擎借鉴操作系统的<strong>虚拟内存分页机制</strong>，将连续逻辑序列与离散物理显存彻底分离：</p>
+<ol>
+<li><strong>物理 KV 显存池 <code>MHAKVCache</code>（<code>minisgl/kvcache/mha_pool.py</code>）</strong>：
+引擎启动时由 <code>Engine._determine_num_pages()</code> 根据剩余显存比例（<code>memory_ratio</code>）扣除模型权重后，一次性预分配一整块大张量作为物理 KV 池，彻底避免运行时 <code>cudaMalloc</code> 碎片：<pre><code class="hljs language-python"><span class="hljs-comment"># shape: (2[K/V], num_layers, num_pages, page_size, local_kv_heads, head_dim)</span>
+<span class="hljs-variable language_">self</span>._kv_buffer = torch.empty(
+    (<span class="hljs-number">2</span>, num_layers, num_pages, page_size, local_kv_heads, head_dim),
+    device=device, dtype=dtype,
+)
+</code></pre>
+写入时通过 <code>store_kv()</code> 调用融合 CUDA Kernel <code>store_cache</code>，按 1D 物理索引 <code>out_loc</code> 将新算出的 $K, V$ 散列写入对应物理槽位。</li>
+<li><strong>请求槽位与 Token Pool <code>TableManager</code>（<code>minisgl/scheduler/table.py</code>）</strong>：
+<ul>
+<li><code>page_table</code>：形状为 <code>(max_running_req + 1, aligned_max_seq_len)</code> 的 GPU <code>int32</code> 二维张量（列数向上对齐至 32 个 int32 即 128 字节以利显存合并访存；额外 <code>+1</code> 行专供 CUDA Graph 的 <code>dummy_req</code> 指向安全哑页）。<code>page_table[req.table_idx, pos]</code> 直接记录该请求第 <code>pos</code> 个逻辑 token 对应的物理 KV 槽位号。</li>
+<li><code>token_pool</code>：与 <code>page_table</code> 同形的 GPU <code>int32</code> 张量，用于在 GPU 端直接维护各运行中请求的全部 <code>token_ids</code>，支持 Overlap Scheduling 下无需等待 CPU 同步即可在 GPU 侧原地读取最新采样出的 token 投入下一步 Decode。</li>
+</ul>
+</li>
+<li><strong>分页分配器 <code>CacheManager</code>（<code>minisgl/scheduler/cache.py</code>）</strong>：
+维护页对齐的 GPU 空闲槽位向量 <code>free_slots</code>；每当请求需要扩展新页时，<code>allocate_paged()</code> 先从 <code>free_slots</code> 分配，不足时触发前缀缓存 <code>evict()</code> 回收空闲叶子页，再通过 Pinned Memory + <code>non_blocking=True</code> 异步写入 <code>page_table</code>（<code>_write_page_table</code>），并通过 <code>lazy_free_region()</code> 批量合并归还槽位以减少 <code>torch.cat</code> 次数。</li>
+</ol>
+<h3 id="43-radix-tree零拷贝前缀缓存与-lru-驱逐minisglkvcacheradixcachepy">4.3 Radix Tree：零拷贝前缀缓存与 LRU 驱逐（<code>minisgl/kvcache/radix_cache.py</code>）</h3>
+<p>为解决跨请求共享 System Prompt 与多轮对话历史的问题，SGLang 核心创新在于用<strong>基数树（Radix Tree，即压缩前缀树）</strong>管理全局可复用的 KV 物理槽位映射：</p>
+<ul>
+<li><strong><code>RadixTreeNode</code></strong>：每个节点存储一段连续 token 序列 <code>_key</code> 及对应物理 KV 槽位数组 <code>_value</code>（两者等长）、子节点字典 <code>children</code>、引用计数 <code>ref_count</code> 和最后访问纳秒时间戳 <code>timestamp</code>。</li>
+<li><strong>最长前缀匹配与零拷贝分裂（<code>match_prefix</code> / <code>split_at</code>）</strong>：新请求到来时沿树下探（<code>_tree_walk</code>），用高速 C++/Kernel 对比函数 <code>fast_compare_key</code> 找到最长公共前缀。若仅匹配到某节点内部位置 <code>pos</code>（页对齐），原地调用 <code>node.split_at(pos)</code> 将原节点拆分为“公共前缀父节点 + 旧后缀子节点”，<strong>完全无需拷贝或重算任何 GPU KV 显存</strong>。</li>
+<li><strong>引用计数锁定与堆排序 LRU 驱逐（<code>lock_handle</code> / <code>evict</code>）</strong>：
+<ul>
+<li>正在执行的请求通过 <code>lock_handle(handle, unlock=False)</code> 将从匹配节点到根路径上所有节点的 <code>ref_count += 1</code>，将其从 <code>evictable_size</code> 移入 <code>protected_size</code>，确保运行中请求的 KV 绝不会被误删；</li>
+<li>显存不足时，<code>evict(size)</code> 收集所有 <code>ref_count == 0</code> 的叶子节点构建最小堆（<code>heapq</code>，按 <code>timestamp</code> 升序），优先淘汰最久未访问的叶子并回收其物理页索引，若父节点因此退化为 <code>ref_count == 0</code> 的新叶子则继续压入堆中，直至腾出足够空间（根节点 <code>ref_count</code> 恒为 1 永不淘汰）。</li>
+</ul>
+</li>
+</ul>
+<h3 id="44-zmq-跨进程零拷贝消息队列minisglutilsmppy-amp-scheduleriopy">4.4 ZMQ 跨进程零拷贝消息队列（<code>minisgl/utils/mp.py</code> &amp; <code>scheduler/io.py</code>）</h3>
+<p>为彻底隔离 Python GIL 竞争（防止 HTTP 解析、分词与反分词阻塞 GPU 调度主循环），<code>mini-sglang</code> 将前端 API Server、Tokenizer/Detokenizer 与 GPU Scheduler 拆分为独立 OS 进程，并通过 <strong>ZeroMQ（ZMQ） + <code>msgpack</code> + <code>copy=False</code> 零拷贝传输</strong>构建无锁异步流水线：</p>
+<ul>
+<li><strong>单播流水线（<code>ZmqPushQueue</code> / <code>ZmqPullQueue</code> 及 <code>Async</code> 变体）</strong>：API Server / Tokenizer 通过 <code>PUSH</code> 端将 <code>UserMsg</code> 推入，Scheduler 主 Rank（TP Rank 0）通过 <code>PULL</code> 端非阻塞批量拉取（<code>while not queue.empty()</code>）；推理生成的 <code>DetokenizeMsg</code> 再经反向 <code>PUSH/PULL</code> 通道回传 Detokenizer 流式输出 SSE。</li>
+<li><strong>多卡张量并行广播（<code>ZmqPubQueue</code> / <code>ZmqSubQueue</code>）</strong>：当开启多卡 TP（<code>tp_size &gt; 1</code>）时，仅 Rank 0 直接对接 Tokenizer，收到原始字节流 <code>raw</code> 后先经 <code>tp_cpu_group.broadcast</code> 同步本轮消息条数，再经 <code>ZmqPubQueue.put_raw(raw)</code> 广播给所有非主 Rank 的 <code>ZmqSubQueue</code>，保证所有 TP Rank 在每一步看到完全一致的请求队列与调度决策。</li>
+</ul>
+<h3 id="45-mini-sglang-与生产级-sglang-数据结构对照">4.5 <code>mini-sglang</code> 与生产级 SGLang 数据结构对照</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">抽象角色</th>
+<th style="text-align:left"><code>mini-sglang</code> 类与源码路径</th>
+<th style="text-align:left">生产级 SGLang 对应组件</th>
+<th style="text-align:left">工程差异与生产扩展</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>单请求状态</strong></td>
+<td style="text-align:left"><code>Req</code> (<code>minisgl/core.py</code>)</td>
+<td style="text-align:left"><code>Req</code> (<code>srt/managers/schedule_batch.py</code>)</td>
+<td style="text-align:left">生产版扩展了约束解码 FSM 状态、LoRA ID、多模态图像特征哈希、优先级与 QoS 字段</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>执行批次</strong></td>
+<td style="text-align:left"><code>Batch</code> (<code>minisgl/core.py</code>)</td>
+<td style="text-align:left"><code>ScheduleBatch</code> / <code>ForwardBatch</code></td>
+<td style="text-align:left">生产版支持 Mixed Chunked Prefill + Decode 混合批、DP Attention 同步与投机解码草稿批</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>物理 KV 池</strong></td>
+<td style="text-align:left"><code>MHAKVCache</code> (<code>kvcache/mha_pool.py</code>)</td>
+<td style="text-align:left"><code>MHATokenToKVPool</code> / <code>MLATokenToKVPool</code></td>
+<td style="text-align:left">生产版增加 DeepSeek MLA 压缩潜变量缓存池、FP8 KV Cache 与 HiCache L2 DRAM / L3 Disk 分层池</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>页表与槽位</strong></td>
+<td style="text-align:left"><code>TableManager</code> (<code>scheduler/table.py</code>)</td>
+<td style="text-align:left"><code>ReqToTokenPool</code> (<code>srt/mem_cache/memory_pool.py</code>)</td>
+<td style="text-align:left">概念一一对应；生产版额外支持页表动态缩容与分段显存池</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>前缀缓存树</strong></td>
+<td style="text-align:left"><code>RadixPrefixCache</code> (<code>kvcache/radix_cache.py</code>)</td>
+<td style="text-align:left"><code>RadixCache</code> / <code>HiRadixCache</code></td>
+<td style="text-align:left">生产版扩展了异步主机端持久化缓存（HiCache）、多机感知路由（Cache-Aware Router）与页面级锁</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>进程通信队列</strong></td>
+<td style="text-align:left"><code>ZmqPush/Pull/Pub/SubQueue</code> (<code>utils/mp.py</code>)</td>
+<td style="text-align:left"><code>TokenizerManager</code> ↔ <code>Scheduler</code> ↔ <code>DetokenizerManager</code> ZMQ 拓扑</td>
+<td style="text-align:left">同宗同源的零拷贝多进程解耦范式，生产版额外集成 PD 分离的 RDMA/Mooncake/NIXL 元数据通道</td>
+</tr>
+</tbody>
+</table></div>
+<details class="problem-details"><summary>点击展开：mini-sglang 核心数据结构关键定义速览（core.py &amp; radix_cache.py）</summary><div class="details-body"><pre><code class="hljs language-python"><span class="hljs-comment"># 节选自 minisgl/core.py：Req 与 Batch 的核心字段与不变量</span>
+<span class="hljs-meta">@dataclass(<span class="hljs-params">eq=<span class="hljs-literal">False</span></span>)</span>
+<span class="hljs-keyword">class</span> <span class="hljs-title class_">Req</span>:
+    input_ids: torch.Tensor        <span class="hljs-comment"># CPU token ids</span>
+    table_idx: <span class="hljs-built_in">int</span>                 <span class="hljs-comment"># 在 page_table / token_pool 中的行索引</span>
+    cached_len: <span class="hljs-built_in">int</span>                <span class="hljs-comment"># 已写入 KV Cache 的历史长度</span>
+    output_len: <span class="hljs-built_in">int</span>                <span class="hljs-comment"># 最大允许生成长度</span>
+    uid: <span class="hljs-built_in">int</span>
+    sampling_params: SamplingParams
+    cache_handle: BaseCacheHandle  <span class="hljs-comment"># 指向 RadixTreeNode 的前缀锁句柄</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__post_init__</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-variable language_">self</span>.device_len = <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.input_ids)
+        <span class="hljs-variable language_">self</span>.max_device_len = <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.input_ids) + <span class="hljs-variable language_">self</span>.output_len
+        <span class="hljs-keyword">assert</span> <span class="hljs-number">0</span> &lt;= <span class="hljs-variable language_">self</span>.cached_len &lt; <span class="hljs-variable language_">self</span>.device_len &lt;= <span class="hljs-variable language_">self</span>.max_device_len
+
+<span class="hljs-meta">    @property</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">extend_len</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>.device_len - <span class="hljs-variable language_">self</span>.cached_len
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">complete_one</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-variable language_">self</span>.cached_len = <span class="hljs-variable language_">self</span>.device_len
+        <span class="hljs-variable language_">self</span>.device_len += <span class="hljs-number">1</span>
+</code></pre>
+<pre><code class="hljs language-python"><span class="hljs-comment"># 节选自 minisgl/kvcache/radix_cache.py：零拷贝节点分裂与最小堆 LRU 驱逐</span>
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">split_at</span>(<span class="hljs-params">self, pos: <span class="hljs-built_in">int</span></span>) -&gt; RadixTreeNode:
+    <span class="hljs-keyword">assert</span> <span class="hljs-number">0</span> &lt; pos &lt; <span class="hljs-variable language_">self</span>.length
+    parent = <span class="hljs-variable language_">self</span>.parent
+    new_node = RadixTreeNode(<span class="hljs-variable language_">self</span>.key_fn, <span class="hljs-variable language_">self</span>.timestamp)
+    new_node.set_key_value(<span class="hljs-variable language_">self</span>._key[:pos], <span class="hljs-variable language_">self</span>._value[:pos])  <span class="hljs-comment"># 切片共享视图，无 KV 显存拷贝</span>
+    new_node.set_parent(parent)
+    new_node.ref_count = <span class="hljs-variable language_">self</span>.ref_count
+    <span class="hljs-variable language_">self</span>.set_key_value(<span class="hljs-variable language_">self</span>._key[pos:], <span class="hljs-variable language_">self</span>._value[pos:])
+    <span class="hljs-variable language_">self</span>.set_parent(new_node)
+    <span class="hljs-keyword">return</span> new_node
+
+<span class="hljs-keyword">def</span> <span class="hljs-title function_">evict</span>(<span class="hljs-params">self, size: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+    leave_nodes = <span class="hljs-variable language_">self</span>._collect_leave_nodes_for_evict()  <span class="hljs-comment"># 仅收集 ref_count == 0 的叶子</span>
+    heapq.heapify(leave_nodes)                           <span class="hljs-comment"># 按 timestamp 升序构成最小堆</span>
+    evicted_indices, evicted_size = [], <span class="hljs-number">0</span>
+    <span class="hljs-keyword">while</span> evicted_size &lt; size:
+        node = heapq.heappop(leave_nodes)
+        evicted_size += node.length
+        evicted_indices.append(node.value)
+        <span class="hljs-variable language_">self</span>.evictable_size -= node.length
+        parent = node.parent
+        <span class="hljs-keyword">del</span> parent.children[<span class="hljs-variable language_">self</span>.key_fn(node._key)]
+        <span class="hljs-keyword">if</span> parent.is_leaf() <span class="hljs-keyword">and</span> parent.ref_count == <span class="hljs-number">0</span>:
+            heapq.heappush(leave_nodes, parent)          <span class="hljs-comment"># 父节点退化为可淘汰叶子时级联入堆</span>
+    <span class="hljs-keyword">return</span> torch.cat(evicted_indices)
+</code></pre>
+</div></details>
+<hr>
+<h2 id="05-llm-serving-benchmark-指标体系与流量建模"><span class="step-badge">05</span> LLM Serving Benchmark 指标体系与流量建模</h2>
+<p>定性地知道“Prefill 是 Compute-Bound、Decode 是 Memory-Bound、RadixCache 可复用前缀”远远不够。任何推理引擎的优化迭代、硬件选型与生产容量规划，都必须依靠<strong>可复现、可对比的量化基准测试（Benchmark）</strong>来裁决。</p>
+<h3 id="51-区分两类-benchmark-与工程价值">5.1 区分两类 Benchmark 与工程价值</h3>
+<p>在讨论评测数据前，必须严格区分评测对象截然不同的两类基准测试：</p>
+<ul>
+<li><strong>模型能力 Benchmark（Model Capability Benchmark）</strong>：在 MMLU、GSM8K、HumanEval、SWE-bench 等标准化任务集上衡量模型输出质量——回答“<strong>模型答得好不好</strong>”。例如 DeepSeek-R1 发布报告中展示的数学、代码与推理得分。</li>
+<li><strong>推理负载 Benchmark（Inference Workload / AI Infra Benchmark）</strong>：向已部署的推理服务施加受控并发请求，测量延迟、吞吐与显存资源效率——回答“<strong>系统跑得快不快、稳不稳、省不省钱</strong>”。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part1/5-1-Deepseek-R1%E7%9A%84%E5%9F%BA%E5%87%86%E6%80%A7%E8%83%BD.png" alt="图 12. 模型能力 Benchmark 示例：DeepSeek-R1 在数学、代码与综合推理榜单上的准确率对比" loading="lazy" /><figcaption>图 12. 模型能力 Benchmark 示例：DeepSeek-R1 在数学、代码与综合推理榜单上的准确率对比</figcaption></figure>
+<p>在实际选型中，业界常如 <a href="https://artificialanalysis.ai/">Artificial Analysis</a> 所示，将智能得分、生成速率与每百万 Token 价格联合考察，绘制 <strong>质量-成本/速度的帕累托前沿（Pareto Frontier）</strong>：</p>
+<figure class="book-figure"><img src="../assets/images/part1/5-2-%E5%89%8D%E6%B2%BF%E6%A8%A1%E5%9E%8B%E5%9C%A8Artificial_Analysis%E4%B8%8A%E7%9A%84%E6%80%A7%E8%83%BD%E5%AF%B9%E6%AF%94.png" alt="图 13. Artificial Analysis 上前沿模型在智能、速度与价格多维度的综合对比" loading="lazy" /><figcaption>图 13. Artificial Analysis 上前沿模型在智能、速度与价格多维度的综合对比</figcaption></figure>
+<figure class="book-figure"><img src="../assets/images/part1/5-3-%E5%89%8D%E6%B2%BF%E6%A8%A1%E5%9E%8B%E5%9C%A8Artificial_Analysis%E4%B8%8A%E7%9A%84Pareto%E6%80%A7%E8%83%BD%E5%AF%B9%E6%AF%94.png" alt="图 14. 智能得分 vs 推理成本的帕累托前沿（Pareto Frontier）：工程部署往往追求特定预算下的最优权衡" loading="lazy" /><figcaption>图 14. 智能得分 vs 推理成本的帕累托前沿（Pareto Frontier）：工程部署往往追求特定预算下的最优权衡</figcaption></figure>
+<p>在推理系统工程中，<strong>Serving Benchmark（下文统称 Benchmark）</strong> 承担三项核心职责：</p>
+<ol>
+<li><strong>定位性能边界与瓶颈特征</strong>：在优化改动前后以同一份负载各测一次，用量化差值确认收益是否真实存在。</li>
+<li><strong>公平横向对比</strong>：统一负载、精度与硬件口径，裁决不同引擎（如 SGLang vs vLLM）、不同量化方案或不同芯片平台的优劣。</li>
+<li><strong>生产容量规划（Capacity Planning）</strong>：上线前测出单卡/集群在满足 SLA 约束下的最大安全并发数（QPS），避免线上雪崩。</li>
+</ol>
+<h3 id="52-延迟类与吞吐类核心指标体系">5.2 延迟类与吞吐类核心指标体系</h3>
+<p>推理服务性能指标严格划分为<strong>延迟（单请求体验）</strong>与<strong>吞吐（系统总产出）</strong>两大维度，二者互斥且不可相互替代。</p>
+<figure class="book-figure"><img src="../assets/images/part1/5-4-request-timeline.png" alt="图 15. 单次流式推理请求的时间轴拆解：Queueing + Prefill 决定 TTFT，逐字 Decode 决定 ITL 与 TPOT，总和构成 E2E 延迟" loading="lazy" /><figcaption>图 15. 单次流式推理请求的时间轴拆解：Queueing + Prefill 决定 TTFT，逐字 Decode 决定 ITL 与 TPOT，总和构成 E2E 延迟</figcaption></figure>
+<h4>延迟类四指标</h4>
+<ul>
+<li><strong>TTFT（Time to First Token，首字延迟）</strong>：从客户端发出请求到收到第 1 个生成 token 的耗时，包含<strong>网络传输 + 调度排队 + Prefill 前向计算</strong>。直接决定交互式对话的“响应跟手度”。</li>
+<li><strong>TPOT（Time Per Output Token，单字平均生成时间）</strong>：除去首个 token 后，平均每生成一个输出 token 所需的耗时，主要由 Decode 阶段决定：</li>
+</ul>
+<p>\[
+\text{TPOT} = \frac{\text{E2E Latency} - \text{TTFT}}{S_{\text{out}} - 1}
+\]</p>
+<ul>
+<li><strong>ITL（Inter-Token Latency，逐字间隔延迟）</strong>：相邻两个输出 token 到达客户端的时间差 $\Delta t_i = t_{i} - t_{i-1}\;(i \ge 2)$。TPOT 只是所有 ITL 的算术均值，而<strong>逐次观测 ITL 可以直接暴露长 Prefill 抢占 Decode、GC 停顿或显存换出引起的卡顿抖动</strong>。</li>
+<li><strong>E2E Latency（端到端总延迟）</strong>：从发出请求到接收最后一个 token 的总时长：</li>
+</ul>
+<p>\[
+\text{E2E Latency} = \text{TTFT} + \text{TPOT} \times (S_{\text{out}} - 1)
+\]</p>
+<div class="formula-card"><p class="box-label">算例分析 · 为什么长输出盯 TPOT，长输入短输出盯 TTFT</p>
+<p>设某请求输入 $S_{\text{in}} = 1000$ tokens、输出 $S_{\text{out}} = 200$ tokens，实测 $\text{TTFT} = 250\text{ ms}$、$\text{TPOT} = 25\text{ ms}$（对应单流生成速率 $1000/25 = 40\text{ token/s}$）：</p>
+<p>\[
+\text{剩余 199 个 token 生成耗时} = 25 \times (200 - 1) = 4{,}975\text{ ms}
+\]</p>
+<p>\[
+\text{E2E Latency} = 250 + 4{,}975 = 5{,}225\text{ ms} \approx 5.23\text{ s}
+\]</p>
+<p>在总耗时 5.23 s 中，Decode 占据了 <strong>95.2%</strong>。行业通常以 $\text{TPOT} \le 100\text{ ms}$（即 $\ge 10\text{ token/s}$，约 450 英文词/分钟）作为人类流畅阅读的速率下限。</p>
+<ul>
+<li><strong>长输出场景（写作、深度思考 CoT、代码生成）</strong>：优化 TPOT（降低显存带宽压力）收益远大于优化 TTFT；</li>
+<li><strong>长输入短输出场景（RAG 文档摘要、分类、路由判断）</strong>：TTFT 占据大头，优化 Prefill（Chunked Prefill、Radix Caching、FP8 GEMM）才是主要矛盾。</li>
+</ul>
+</div>
+<h4>吞吐类双指标与延迟-吞吐权衡</h4>
+<ul>
+<li><strong>Throughput（总吞吐）</strong>：系统单位时间产出的总 Token 数（Output Token Throughput 或 Total Token Throughput，单位 <code>token/s</code>）或完成请求数（<code>req/s</code>，即 QPS）。</li>
+<li><strong>Goodput（有效吞吐）</strong>：<strong>仅统计同时满足预设延迟 SLA（如 $\text{TTFT} \le 500\text{ ms}$ 且 $\text{TPOT} \le 50\text{ ms}$）的请求所贡献的吞吐</strong>。无限制拉高并发虽然能把原始 Throughput 推到 GPU 物理极限，但一旦排队导致延迟全面击穿 SLA，这些超时产出毫无业务价值。现代 Serving 系统优化的核心目标是<strong>在既定 SLA 边界内最大化 Goodput</strong>。</li>
+</ul>
+<figure class="book-figure"><img src="../assets/images/part1/5-5-latency-throughput.jpg" alt="图 16. 吞吐与 TTFT 随并发数变化的典型权衡曲线：存在“吞吐趋近饱和且延迟尚未失控”的黄金拐点区间" loading="lazy" /><figcaption>图 16. 吞吐与 TTFT 随并发数变化的典型权衡曲线：存在“吞吐趋近饱和且延迟尚未失控”的黄金拐点区间</figcaption></figure>
+<p>不同业务场景的指标优先级如下表所示：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">业务场景</th>
+<th style="text-align:left">核心敏感指标</th>
+<th style="text-align:left">原因简析</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>实时对话 / 聊天助手</strong></td>
+<td style="text-align:left">TTFT（主）、TPOT（次）</td>
+<td style="text-align:left">用户最敏感首字等待时间，同时需保证输出速度超过阅读速度</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>长文写作 / 推理模型（CoT）</strong></td>
+<td style="text-align:left">TPOT / ITL</td>
+<td style="text-align:left">输出动辄数千 token，Decode 总耗时占 E2E 绝大部分</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>离线批处理 / 数据标注 / 评测</strong></td>
+<td style="text-align:left">Output/Total Throughput</td>
+<td style="text-align:left">无实时交互约束，追求单位 GPU 小时成本最低</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>实时语音交互 / 多步 Agent</strong></td>
+<td style="text-align:left">TTFT 与 <strong>P99 尾延迟</strong></td>
+<td style="text-align:left">多轮串行工具调用会放大单步尾延迟，任一步卡顿即破坏端到端 SLA</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="53-百分位数与尾延迟tail-latency">5.3 百分位数与尾延迟（Tail Latency）</h3>
+<p>延迟分布具有强烈的右偏长尾特征，<strong>算术平均值极易掩盖极端卡顿请求</strong>。工程评估必须以分位数（P50 / P90 / P95 / P99）为准：</p>
+<figure class="book-figure"><img src="../assets/images/part1/5-8-percentiles.png" alt="图 17. 一批请求的 TTFT 延迟分布直方图：中位数 P50 为 202 ms，均值被长尾拉高至 246 ms，而 P99 高达 862 ms（超过中位数的 4 倍）" loading="lazy" /><figcaption>图 17. 一批请求的 TTFT 延迟分布直方图：中位数 P50 为 202 ms，均值被长尾拉高至 246 ms，而 P99 高达 862 ms（超过中位数的 4 倍）</figcaption></figure>
+<p>如图 17 所示，尽管 50% 的请求在 202 ms 内返回（P50），但排在最慢 1% 的请求等待高达 <strong>862 ms</strong>（P99）。对于一个包含 10 次串行 LLM 调用的 Agent 工作流，只要单次调用 P99 超标，整条链路踩中至少一次长尾的概率高达 $1 - 0.99^{10} \approx 9.6\%$。因此，生产级服务稳定性必须盯紧 P95 与 P99 尾延迟（SGLang 基准工具默认完整输出 Mean、Median/P50、P90、P95、P99）。</p>
+<h3 id="54-交互实验硬件-rooflinekv-显存与-ttft-tpot-联动测算">5.4 交互实验：硬件 Roofline、KV 显存与 TTFT / TPOT 联动测算</h3>
+<p>通过下方交互计算器拖动输入长度 $S_{\text{in}}$、并发批大小 $B$ 与输出长度 $S_{\text{out}}$，直观观察 H100 上 Qwen3-8B 的 <strong>TTFT、TPOT、系统输出吞吐与 KV 显存上限</strong>如何相互牵制：</p>
+<div class="interactive-widget" data-widget="sgl-prefill-decode"></div>
+<h3 id="55-流量到达建模闭环并发开环-qps-与-poisson-到达">5.5 流量到达建模：闭环并发、开环 QPS 与 Poisson 到达</h3>
+<p>在压测中，客户端如何向服务端发包决定了能否复现线上真实的排队动力学：</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>闭环压测（Closed-Loop：<code>--max-concurrency</code>）</h4>
+    <p>客户端维持固定数量 $C$ 个在途（In-flight）请求，每完成 1 个才立刻补发 1 个。</p>
+    <ul>
+      <li><strong>优点</strong>：不会发生无界排队崩溃，适合探测单机最大稳态吞吐与显存上限。</li>
+      <li><strong>局限</strong>：存在“协调遗漏（Coordinated Omission）”效应——当服务端变慢时，客户端自动降速，掩盖了真实线上突发流量下的排队雪崩。</li>
+    </ul></div>
+<div class="compare-card"><h4>开环压测（Open-Loop：<code>--request-rate</code> / QPS）</h4>
+    <p>客户端按独立于服务端处理速度的目标速率 $\lambda$（请求/秒，即 QPS）持续注入流量。</p>
+    <ul>
+      <li><strong>Poisson 到达过程</strong>：真实用户请求相互独立，相邻请求到达间隔服从指数分布：
+        $\Delta t \sim \text{Exp}(\lambda)$，即 $P(\Delta t \le x) = 1 - e^{-\lambda x}$，均值 $\mathbb{E}[\Delta t] = 1/\lambda$。
+      </li>
+      <li><strong>工程意义</strong>：指数分布天然带有随机突发簇（Bursts），配合 Little's Law（$L = \lambda W$，稳态平均在途请求数 = 到达率 × 平均延迟），能精准测出排队拐点与真实 P99 TTFT。</li>
+    </ul></div>
+</div>
+<p>除合成的 Poisson 流量外，评估 Prefix Caching 与多轮 Agent 性能时，还需采用<strong>真实时间戳 Trace 回放</strong>——例如 <code>mini-sglang</code> 在 <code>minisgl/benchmark/client.py</code> 中直接提供了 <code>read_qwen_trace()</code>、<code>read_mooncake_trace()</code> 与 <code>scale_traces()</code>，支持按真实生产请求的时间间隔与输入输出长度分布异步回放（<code>benchmark_trace()</code>）。</p>
+<hr>
+<h2 id="06-压测设计sglang-四层工具链与结果解读避坑"><span class="step-badge">06</span> 压测设计、SGLang 四层工具链与结果解读避坑</h2>
+<h3 id="61-评测分类与-sglang-四层-benchmark-工具链">6.1 评测分类与 SGLang 四层 Benchmark 工具链</h3>
+<p>开展评测的第一步是确认评测对象与数据集完全匹配，严禁跨领域混用（例如不能用通用对话数据集衡量代码或长前缀缓存收益）：</p>
+<figure class="book-figure"><img src="../assets/images/part1/5-6-llm_benchmarks_taxonomy.png" alt="图 18. LLM 基准测试全景分类：区分模型能力评测与推理系统工程评测" loading="lazy" /><figcaption>图 18. LLM 基准测试全景分类：区分模型能力评测与推理系统工程评测</figcaption></figure>
+<p>针对推理引擎从底层 CUDA Kernel 到完整在线 HTTP 服务的不同层次，SGLang 官方提供了四套覆盖范围逐级扩大的基准工具：</p>
+<figure class="book-figure"><img src="../assets/images/part1/5-7-benchmark-tools.png" alt="图 19. SGLang 引擎分层与四个官方 Benchmark 工具的覆盖边界" loading="lazy" /><figcaption>图 19. SGLang 引擎分层与四个官方 Benchmark 工具的覆盖边界</figcaption></figure>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">工具模块</th>
+<th style="text-align:center">经过 HTTP 层</th>
+<th style="text-align:center">经过 Scheduler</th>
+<th style="text-align:left">核心用途与适用阶段</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong><code>sglang.bench_serving</code></strong></td>
+<td style="text-align:center">是</td>
+<td style="text-align:center">是</td>
+<td style="text-align:left"><strong>最贴近真实生产线上场景</strong>；支持 Poisson QPS / 最大并发控制，完整输出 TTFT / TPOT / ITL / 吞吐及 P50–P99 分位数</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>sglang.bench_one_batch_server</code></strong></td>
+<td style="text-align:center">是</td>
+<td style="text-align:center">是</td>
+<td style="text-align:left">测量单个固定 Batch 经由完整 HTTP 与调度器的端到端延迟，用于拆解服务层固定开销</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>sglang.bench_offline_throughput</code></strong></td>
+<td style="text-align:center">否</td>
+<td style="text-align:center">是</td>
+<td style="text-align:left">剥离 HTTP 与网络序列化开销，直接压测调度器 + 引擎的离线极限吞吐</td>
+</tr>
+<tr>
+<td style="text-align:left"><strong><code>sglang.bench_one_batch</code></strong></td>
+<td style="text-align:center">否</td>
+<td style="text-align:center">否</td>
+<td style="text-align:left">绕过 HTTP 与调度器，直接驱动模型前向与底层算子，用于 <strong>Kernel / Attention 后端级微观性能分析</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>其中日常最常用的 <code>sglang.bench_serving</code> 内置四类典型负载集：</p>
+<ul>
+<li><strong><code>sharegpt</code></strong>：真实多轮用户对话分布，贴近在线 Chat 服务；</li>
+<li><strong><code>random</code></strong>：指定长度区间的随机 Token 请求，用于受控扫描 Roofline 理论上限（无真实前缀复用）；</li>
+<li><strong><code>generated-shared-prefix</code></strong>：构造可控比例的共享 System Prompt / 文档前缀，专门量化 RadixAttention 前缀命中收益；</li>
+<li><strong><code>agentic-trace</code></strong>：带多轮工具调用与变长上下文演进的轨迹数据，专测 Agent 复杂负载。</li>
+</ul>
+<h3 id="62-sglangbenchserving-实战与控制变量规范">6.2 <code>sglang.bench_serving</code> 实战与控制变量规范</h3>
+<p>一次标准的在线开环 Poisson 压测命令示例如下：</p>
+<pre><code class="hljs language-bash"><span class="hljs-comment"># 1. 启动 SGLang（或 mini-sglang）兼容 OpenAI API 的推理服务</span>
+python3 -m sglang.launch_server \
+  --model-path Qwen/Qwen3-8B \
+  --port 30000
+
+<span class="hljs-comment"># 2. 使用 sglang.bench_serving 发起受控 Poisson 压测（指定 QPS、随机长度与固定种子）</span>
+python3 -m sglang.bench_serving \
+  --backend sglang \
+  --host 127.0.0.1 --port 30000 \
+  --dataset-name random \
+  --num-prompts 500 \
+  --random-input-len 2048 \
+  --random-output-len 512 \
+  --request-rate 8 \
+  --seed 42
+</code></pre>
+<p>要使不同版本或不同引擎的测试结果具备科学可比性，必须严格固定以下控制变量：</p>
+<ol>
+<li><strong>固定流量模式</strong>：明确采用闭环并发（<code>--max-concurrency</code>）还是开环 Poisson 速率（<code>--request-rate</code>）；</li>
+<li><strong>固定硬件、模型与量化精度</strong>：FP16/BF16 与 FP8/INT8 吞吐差距可达 2× 以上，且不同 GPU 互连拓扑（PCIe vs NVLink）不可混比；</li>
+<li><strong>强制充分预热（Warmup）</strong>：发送足量 dummy 请求，待 CUDA 上下文初始化、CUDA Graph 录制/预热、KV Cache 显存分配器与 Triton JIT 编译全部进入稳态后再开始计时；</li>
+<li><strong>固定长度分布与采样设置</strong>：对比不同方案时保持输入/输出长度一致，压测常显式开启 <code>ignore_eos=True</code>（防止模型提前生成 EOS 导致实际 Decode 长度漂移）并固定 <code>--seed</code>。</li>
+</ol>
+<details class="problem-details"><summary>点击展开：mini-sglang 压测客户端与 CUDA 微基准源码精读（benchmark/client.py &amp; benchmark/perf.py）</summary><div class="details-body"><p><code>mini-sglang</code> 在 <code>minisgl/benchmark/</code> 中内置了轻量的在线压测与微基准工具，其实现精准体现了上述工程规范：</p>
+<ol>
+<li><strong>流式打点与分位数统计（<code>minisgl/benchmark/client.py</code>）</strong>：
+<ul>
+<li><code>benchmark_one()</code> 通过 <code>AsyncOpenAI</code> 发起 <code>stream=True</code> 请求，强制设置 <code>ignore_eos=True</code>、<code>top_k=1</code>、<code>temperature=0.0</code>，并在收到每个 SSE chunk 时记录高精度单调时钟 <code>tics.append(time.perf_counter())</code>；</li>
+<li><code>process_benchmark_results()</code> 将首段间隔 <code>tics[1] - tics[0]</code> 记为 <strong>TTFT</strong>，将后续逐个 chunk 间隔 <code>tics[i+1] - tics[i]</code> 汇总计算 <strong>ITL / TPOT</strong> 的 <code>avg / p50 / p90 / p99 / max</code>，再按全局 <code>[min_time, max_time]</code> 计算总吞吐 <code>token/s</code> 与 <code>req/s</code>。</li>
+</ul>
+</li>
+<li><strong>Kernel 级微基准与 CUDA Event 精确计时（<code>minisgl/benchmark/perf.py</code>）</strong>：
+<ul>
+<li>严禁使用 Python <code>time.time()</code> 直接包裹异步 GPU Kernel（那只会测出 CPU Launch 时间而非真实 GPU 执行时间）；</li>
+<li><code>perf_cuda()</code> 先在独立 <code>torch.cuda.Stream</code> 上预热并用 <code>torch.cuda.CUDAGraph</code> 录制循环执行 $N$ 次的图以彻底消除 Python Launch 噪声，再用一对 <code>torch.cuda.Event(enable_timing=True)</code> 在 GPU 侧硬件打点并 <code>toc.synchronize()</code>，最终由 <code>compare_memory_kernel_perf()</code> 按 <code>memory_footprint / (dur * 1e6)</code> 换算实测显存有效带宽（GB/s）。</li>
+</ul>
+</li>
+</ol>
+</div></details>
+<h3 id="63-结果解读原则与九大常见误区">6.3 结果解读原则与九大常见误区</h3>
+<p>拿到压测报表后，严格遵循 <strong>“先看延迟（SLA），再看吞吐（Goodput）；先看分位数（P95/P99），再看均值；逐项核对实验条件”</strong> 三步法，规避以下 9 个高频工程误区：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:center">序号</th>
+<th style="text-align:left">常见误区</th>
+<th style="text-align:left">工程危害与正确做法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:center"><strong>1</strong></td>
+<td style="text-align:left"><strong>只看吞吐，不看延迟</strong></td>
+<td style="text-align:left">并发 64 吞吐虽高于并发 16，但 P99 TTFT 可能已从 300 ms 恶化至 3 s，线上不可用。必须始终给出延迟-吞吐配对曲线</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>2</strong></td>
+<td style="text-align:left"><strong>只看均值，忽略尾延迟</strong></td>
+<td style="text-align:left">99 个请求 200 ms + 1 个请求 2 s 时均值仅 218 ms，却已破坏在线 SLA。必须报告 P50 / P90 / P95 / P99</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>3</strong></td>
+<td style="text-align:left"><strong>未预热或请求数过少</strong></td>
+<td style="text-align:left">冷启动混入 CUDA 初始化、JIT 编译与首次显存分配开销，且小样本无法稳定估计 P99（测 P99 建议 $\ge 500$–$1000$ 请求）</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>4</strong></td>
+<td style="text-align:left"><strong>把 <code>bench_one_batch</code> 当线上性能</strong></td>
+<td style="text-align:left">该工具绕过 HTTP、Tokenizer 与调度器排队，指标虚高；仅用于 Kernel 剖析，上线评估必须以 <code>bench_serving</code> 为准</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>5</strong></td>
+<td style="text-align:left"><strong>用不同长度负载直接对比吞吐</strong></td>
+<td style="text-align:left">500in/100out 与 4000in/500out 的 Prefill/Decode 占比与 KV 访存量迥异，其 <code>token/s</code> 毫无直接可比性</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>6</strong></td>
+<td style="text-align:left"><strong>跨模型比较 <code>token/s</code> 忽略分词器差异</strong></td>
+<td style="text-align:left">不同模型 Tokenizer 压缩率不同（如 1000 汉字在模型 A 为 1000 tokens、模型 B 为 1500 tokens），跨模型对比应换算为<strong>字符/词每秒</strong>或任务完成速率</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>7</strong></td>
+<td style="text-align:left"><strong>只看原始 <code>token/s</code> 而非 Goodput</strong></td>
+<td style="text-align:left">若 30% 请求已超 TTFT SLA 上限，这部分产出在业务上属于无效吞吐，应以达标请求的 Goodput 决策</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>8</strong></td>
+<td style="text-align:left"><strong>单卡结果直接线性外推至多卡/多机</strong></td>
+<td style="text-align:left">多卡张量并行（TP）引入 NVLink AllReduce 通信延迟，多机还涉及 RDMA 拓扑与网络抖动；单卡最优并发直接照搬到 8 卡常引发延迟劣化</td>
+</tr>
+<tr>
+<td style="text-align:center"><strong>9</strong></td>
+<td style="text-align:left"><strong>未固定随机种子与 <code>ignore_eos</code></strong></td>
+<td style="text-align:left">采样 Kernel 的随机分支与早停 EOS 长度波动可引入 5% 以上噪声，导致无法分辨真实优化与统计抖动</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="07-本章小结与综合自测题"><span class="step-badge">07</span> 本章小结与综合自测题</h2>
+<p>本章自底向上打通了推理系统的三块基石：</p>
+<ul>
+<li><strong>硬件层</strong>：理解了 GPU 为吞吐而生的 SIMT/Warp 架构、A100 的 SM/Tensor Core 与 HBM-SRAM 存储鸿沟，用 Roofline 算术强度定量解释了 Prefill（Compute-Bound）与 Decode（Memory-Bound），并看清了 CUDA Stream 异步重叠与 CUDA Graph 静态重放如何消除 Decode 的 CPU Launch 气泡；</li>
+<li><strong>数据结构层</strong>：从 Attention 公式推导出 KV Cache 的生命周期与显存账本，定位了连续显存分配的碎片与共享缺陷，并落地到 <code>mini-sglang</code> 的 <code>Req</code>/<code>Batch</code>、<code>MHAKVCache</code>/<code>TableManager</code>、<code>RadixPrefixCache</code> 与 ZMQ 跨进程队列五大核心组件；</li>
+<li><strong>评测层</strong>：建立了 TTFT / TPOT / ITL / Goodput 与 P99 尾延迟指标体系，掌握了闭环并发 vs 开环 Poisson QPS 流量建模及 SGLang 四层 Benchmark 工具链的规范用法与避坑准则。</li>
+</ul>
+<p>带着这套硬件视角、数据结构蓝图与量化标尺，我们将在 Part 2 正式进入 <strong><code>mini-sglang</code> 完整源码剖析与从零实现</strong>。</p>
+<hr>
+<h3 id="综合自测题">综合自测题</h3>
+<p><strong>1. 硬件与执行瓶颈</strong>：简述 CPU 与 GPU 在架构设计上的本质区别，并结合 Roofline 拐点说明为何 LLM 推理的 Prefill 与 Decode 阶段面临完全不同的硬件瓶颈，以及 CUDA Graph 为何主要加速 Decode 而非 Prefill？</p>
+<details class="problem-details"><summary>点击展开参考解析</summary><div class="details-body"><ol>
+<li><strong>CPU vs GPU 本质区别</strong>：CPU 以<strong>单任务低延迟</strong>为目标，将大量晶体管分配给分支预测、乱序执行控制逻辑与多级自动缓存；GPU 以<strong>大批量高吞吐</strong>为目标，控制逻辑极简，将绝大多数面积分配给数千个 CUDA Core 与专用 Tensor Core，通过海量 Warp 的零开销硬件切换隐藏数百周期的 HBM 访存延迟。</li>
+<li><strong>Roofline 与两阶段瓶颈</strong>：A100 FP16 稠密拐点为 $I_{\text{ridge}} = 312\text{ TFLOPS} / 2\text{ TB/s} = 156\text{ FLOPs/Byte}$。在线性层中，算术强度 $I \approx M$（批内参与计算的 Token 总数）。Prefill 一次性处理整段 Prompt（$M$ 通常达数百至数万），$I \gg 156$，为 <strong>Compute-Bound</strong>，受限于 Tensor Core 算力；Decode 每步每请求仅算 1 个 token（$M = B$），小批量时 $I \ll 156$，为 <strong>Memory-Bound</strong>，每步必须把全部权重和历史 KV Cache 从 HBM 搬运一遍，受限于 HBM 带宽。</li>
+<li><strong>为何 CUDA Graph 主攻 Decode</strong>：Decode 单步计算量极小，单 Kernel 执行时间仅数微秒，Python/CUDA CPU Launch 开销占比极高，且 Decode 输入形状规则（仅随 batch size 变化），便于按离散档位 <code>[1, 2, 4, 8, ...]</code> 预录重放；而 Prefill 单步计算耗时远大于 Launch 开销，且输入总 token 数变化范围极大、难以枚举固定档位，因此走 Eager 执行。</li>
+</ol>
+</div></details>
+<p><strong>2. KV Cache 显存精算</strong>：假设使用 <strong>Qwen2.5-1.5B</strong>（$L=28$ 层、$n_{\mathrm{kv}}=2$、$d_h=128$、BF16 $s=2\text{ B}$）处理单条请求（$B=1$），输入长度 $T=200$，生成长度 $l=100$。请分别计算：Prefill 结束时的 KV 占用、Decode 每生成 1 个 token 的新增占用、以及生成结束后的总占用。</p>
+<details class="problem-details"><summary>点击展开参考解析</summary><div class="details-body"><p>首先计算单 token 在全模型所有层的 KV 字节数：</p>
+<p>\[
+\text{Bytes}_{\text{per-token}} = 2 \times L \times n_{\mathrm{kv}} \times d_h \times s = 2 \times 28 \times 2 \times 128 \times 2 = 28{,}672\text{ B} = 28\text{ KiB}
+\]</p>
+<ul>
+<li><strong>Prefill 结束（$T=200$）</strong>：$200 \times 28\text{ KiB} = 5{,}600\text{ KiB} \approx \mathbf{5.47\text{ MiB}}$（十进制约 $5.73\text{ MB}$）；</li>
+<li><strong>Decode 每新增 1 token（$l=1$）</strong>：$\mathbf{28\text{ KiB}} \approx 0.0273\text{ MiB}$；</li>
+<li><strong>生成结束总占用（$T+l=300$）</strong>：$300 \times 28\text{ KiB} = 8{,}400\text{ KiB} \approx \mathbf{8.20\text{ MiB}}$（十进制约 $8.60\text{ MB}$）。</li>
+</ul>
+<p>对比可见：得益于 Qwen2.5-1.5B 极度激进的 GQA（仅 2 个 KV Head），单 token KV 仅 28 KiB（不到 Qwen3-4B 的 1/5），能够以极低显存代价支撑极高并发或超长上下文。</p>
+</div></details>
+<p><strong>3. 架构权衡思考</strong>：如果将部分或全部 KV Cache 卸载（Offload）到主机 CPU DRAM 内存中，会带来哪些收益与代价？应如何设计才能尽量规避其代价？</p>
+<details class="problem-details"><summary>点击展开参考解析</summary><div class="details-body"><ul>
+<li><strong>潜在收益</strong>：突破单卡 HBM 容量墙（主机 DRAM 通常可达 512 GB–2 TB，比单卡 80 GB HBM 大一个数量级且成本低得多），可长期缓存海量历史多轮对话前缀、支撑更高并发而不触发重算。</li>
+<li><strong>核心代价</strong>：PCIe 4.0 x16 双向单边带宽仅约 25–32 GB/s（PCIe 5.0 约 50–64 GB/s），比 A100/H100 HBM 带宽（2–3.35 TB/s）慢 <strong>50–100 倍</strong>。若在 Decode 阶段每步都经 PCIe 同步读取历史 KV，TPOT 会瞬间暴涨几十倍，彻底摧毁吞吐。</li>
+<li><strong>工程化解方案（对应 SGLang HiCache 思路）</strong>：将 CPU DRAM 定位为 <strong>L2 前缀缓存层</strong>而非 Decode 实时读取层——仅在冷前缀命中或请求被抢占时通过独立 CUDA Stream 异步预取/换出整块 KV Page，并与 GPU 侧计算重叠；真正处于活跃 Decode 中的工作集 KV 仍驻留在 GPU HBM。</li>
+</ul>
+</div></details>
+<p><strong>4. 压测诊断与避坑</strong>：某在线聊天业务中，用户反馈“发送消息后常常要等 4–5 秒才蹦出第一个字，但一旦开始输出，打字速度非常流畅”。（a）该现象对应哪项核心指标异常？（b）均值 TTFT 正常但部分用户反馈极慢说明了什么？（c）列出至少 3 个针对性工程优化方向。</p>
+<details class="problem-details"><summary>点击展开参考解析</summary><div class="details-body"><ul>
+<li><strong>（a）指标定位</strong>：<strong>TTFT（首字延迟）严重偏高</strong>，而 <strong>TPOT / ITL 表现良好</strong>。说明单步 Decode 的 HBM 访存压力可控，瓶颈出在请求的<strong>排队等待时间</strong>或 <strong>Prefill 计算耗时</strong>。</li>
+<li><strong>（b）分布诊断</strong>：均值掩盖了严重的<strong>右偏尾延迟（P95/P99 TTFT 失控）</strong>，常见诱因包括突发到达流量（Poisson Burst）引起的队列堆积、长 Prompt 请求阻塞了后续短请求的调度（Head-of-Line Blocking），或周期性显存换出/重算。</li>
+<li><strong>（c）工程优化方向</strong>：
+<ol>
+<li>开启 <strong>Chunked Prefill</strong>，将超长 Prompt 切块分步执行，避免单个长请求长时间垄断计算资源导致后续短请求排队；</li>
+<li>启用 <strong>RadixAttention / Prefix Caching</strong>，复用公共 System Prompt 与多轮历史 KV，直接跳过冗余 Prefill 计算；</li>
+<li>排查流量是否超过单机拐点 QPS，必要时横向扩容或引入 <strong>Prefill / Decode 分离部署（PD Disaggregation）</strong>，并结合 FP8 量化加速 Prefill GEMM。</li>
+</ol>
+</li>
+</ul>
+</div></details>
+<hr>
+<h2 id="参考资料">参考资料</h2>
+<ul>
+<li><a href="https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf">NVIDIA A100 Tensor Core GPU Architecture Whitepaper</a> &amp; <a href="https://docs.nvidia.com/cuda/ampere-tuning-guide/">NVIDIA Ampere Tuning Guide</a></li>
+<li><a href="https://cs336.stanford.edu/">Stanford CS336: Language Modeling from Scratch</a></li>
+<li><a href="https://stasosphere.com/entrepreneur-being/262-getting-nvidia-a100-80gb-pcie-to-work-on-a-consumer-motherboard-with-custom-water-cooling/">Stas Bekman: A100 80GB PCIe 拆机记录（图 3 来源）</a></li>
+<li><a href="https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling#benchmark">SGLang Documentation: Benchmark and Profiling</a></li>
+<li><a href="https://www.lmsys.org/blog/2025-09-10-sglang-hicache">LMSYS Blog: HiCache</a> &amp; <a href="https://github.com/sgl-project/mini-sglang">sgl-project/mini-sglang 源码仓库</a></li>
+<li><a href="https://arxiv.org/abs/2501.12948">DeepSeek-R1 Technical Report (arXiv:2501.12948)</a> &amp; <a href="https://artificialanalysis.ai/">Artificial Analysis</a></li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../p1-llm-inference/"><span class="pager-dir">← 上一章 (Part 1.1)</span><span class="pager-title">LLM 与推理本质</span></a>
+        <a class="pager-card next" href="../p2-architecture/"><span class="pager-dir">下一章 (Part 2.1) →</span><span class="pager-title">mini-sglang 架构与请求流</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#01-gpu-架构基础从图形管线到-a100-计算底座">01 GPU 架构基础：从图形管线到 A100 计算底座</a></li><li class="toc-h3"><a href="#11-gpu-的演进与-cpu-gpu-设计哲学差异">1.1 GPU 的演进与 CPU / GPU 设计哲学差异</a></li><li class="toc-h3"><a href="#12-a100ga100物理形态与芯片拓扑">1.2 A100（GA100）物理形态与芯片拓扑</a></li><li class="toc-h3"><a href="#13-tensor-core矩阵乘加与-24-结构化稀疏">1.3 Tensor Core：矩阵乘加与 2:4 结构化稀疏</a></li><li class="toc-h2"><a href="#02-simt-执行模型多级内存层次与-cuda-stream-graph">02 SIMT 执行模型、多级内存层次与 CUDA Stream / Graph</a></li><li class="toc-h3"><a href="#21-block-warp-thread-三级调度与-simt-模型">2.1 Block / Warp / Thread 三级调度与 SIMT 模型</a></li><li class="toc-h3"><a href="#22-四级内存层次hbm-与片上-sram-的带宽延迟鸿沟">2.2 四级内存层次：HBM 与片上 SRAM 的带宽延迟鸿沟</a></li><li class="toc-h3"><a href="#23-roofline-模型与-llm-推理在-gpu-上的执行流程">2.3 Roofline 模型与 LLM 推理在 GPU 上的执行流程</a></li><li class="toc-h3"><a href="#24-cuda-stream-与-cuda-graph消除-decode-的-cpu-气泡">2.4 CUDA Stream 与 CUDA Graph：消除 Decode 的 CPU 气泡</a></li><li class="toc-h2"><a href="#03-推理的核心数据结构kv-cache-原理与显存账本">03 推理的核心数据结构：KV Cache 原理与显存账本</a></li><li class="toc-h3"><a href="#31-attention-机制中的-kv-cache-来源与作用">3.1 Attention 机制中的 KV Cache 来源与作用</a></li><li class="toc-h3"><a href="#32-kv-cache-完整生命周期与数值手算推演">3.2 KV Cache 完整生命周期与数值手算推演</a></li><li class="toc-h3"><a href="#33-kv-cache-显存占用公式与真实模型测算">3.3 KV Cache 显存占用公式与真实模型测算</a></li><li class="toc-h3"><a href="#34-多请求并发下-naive-连续显存管理的四大瓶颈">3.4 多请求并发下 Naive 连续显存管理的四大瓶颈</a></li><li class="toc-h2"><a href="#04-从抽象到引擎mini-sglang-五大核心数据结构全景">04 从抽象到引擎：mini-sglang 五大核心数据结构全景</a></li><li class="toc-h3"><a href="#41-req-与-batch请求状态机与-ragged-batchminisglcorepy">4.1 Req 与 Batch：请求状态机与 Ragged Batch（minisgl/core.py）</a></li><li class="toc-h3"><a href="#42-token-poolpaged-kv-pool-与-page-tablemhapoolpy-tablepy-cachepy">4.2 Token Pool、Paged KV Pool 与 Page Table（mha_pool.py / table.py / cache.py）</a></li><li class="toc-h3"><a href="#43-radix-tree零拷贝前缀缓存与-lru-驱逐minisglkvcacheradixcachepy">4.3 Radix Tree：零拷贝前缀缓存与 LRU 驱逐（minisgl/kvcache/radix_cache.py）</a></li><li class="toc-h3"><a href="#44-zmq-跨进程零拷贝消息队列minisglutilsmppy-amp-scheduleriopy">4.4 ZMQ 跨进程零拷贝消息队列（minisgl/utils/mp.py &amp;amp; scheduler/io.py）</a></li><li class="toc-h3"><a href="#45-mini-sglang-与生产级-sglang-数据结构对照">4.5 mini-sglang 与生产级 SGLang 数据结构对照</a></li><li class="toc-h2"><a href="#05-llm-serving-benchmark-指标体系与流量建模">05 LLM Serving Benchmark 指标体系与流量建模</a></li><li class="toc-h3"><a href="#51-区分两类-benchmark-与工程价值">5.1 区分两类 Benchmark 与工程价值</a></li><li class="toc-h3"><a href="#52-延迟类与吞吐类核心指标体系">5.2 延迟类与吞吐类核心指标体系</a></li><li class="toc-h3"><a href="#53-百分位数与尾延迟tail-latency">5.3 百分位数与尾延迟（Tail Latency）</a></li><li class="toc-h3"><a href="#54-交互实验硬件-rooflinekv-显存与-ttft-tpot-联动测算">5.4 交互实验：硬件 Roofline、KV 显存与 TTFT / TPOT 联动测算</a></li><li class="toc-h3"><a href="#55-流量到达建模闭环并发开环-qps-与-poisson-到达">5.5 流量到达建模：闭环并发、开环 QPS 与 Poisson 到达</a></li><li class="toc-h2"><a href="#06-压测设计sglang-四层工具链与结果解读避坑">06 压测设计、SGLang 四层工具链与结果解读避坑</a></li><li class="toc-h3"><a href="#61-评测分类与-sglang-四层-benchmark-工具链">6.1 评测分类与 SGLang 四层 Benchmark 工具链</a></li><li class="toc-h3"><a href="#62-sglangbenchserving-实战与控制变量规范">6.2 sglang.bench_serving 实战与控制变量规范</a></li><li class="toc-h3"><a href="#63-结果解读原则与九大常见误区">6.3 结果解读原则与九大常见误区</a></li><li class="toc-h2"><a href="#07-本章小结与综合自测题">07 本章小结与综合自测题</a></li><li class="toc-h3"><a href="#综合自测题">综合自测题</a></li><li class="toc-h2"><a href="#参考资料">参考资料</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>

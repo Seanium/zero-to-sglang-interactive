@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Paged KV Cache 与显存池页表管理 · Zero-to-SGLang 交互精学版</title>
+  <meta name="description" content="虚拟页表映射、零碎片分配与 mha_pool 源码实现" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" />
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$'], ['\\[', '\\]']], processEscapes: true, tags: 'ams' },
+      options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+    };
+  </script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+</head>
+<body>
+  <div class="progress-bar" id="readProgress"></div>
+  <header class="site-header">
+    <div class="header-left">
+      <button type="button" class="menu-btn" id="menuToggle" aria-label="打开章节目录">☰</button>
+      <a class="brand" href="../index.html">Zero-to-SGLang<span>交互精学版</span></a>
+    </div>
+    <div class="header-right">
+      <a class="icon-btn" href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">mini-sglang ↗</a>
+      <a class="icon-btn" href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">原课程 ↗</a>
+      <a class="icon-btn" href="https://github.com/Seanium/zero-to-sglang-interactive" target="_blank" rel="noopener" aria-label="GitHub 仓库" title="查看 GitHub 仓库">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button type="button" class="icon-btn" id="themeToggle">☾ 深色</button>
+    </div>
+  </header>
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+  <div class="page-shell">
+    <aside class="sidebar" id="sidebarNav" aria-label="全书章节导航"><div class="sidebar-group-title">起步与基础</div>
+<a class="nav-link" href="../index.html"><span class="nav-part">P0</span><span>课程总览与快速起步</span></a>
+<a class="nav-link" href="../p1-llm-inference/"><span class="nav-part">P1.1</span><span>LLM 与推理本质</span></a>
+<a class="nav-link" href="../p1-gpu-ds-bench/"><span class="nav-part">P1.2</span><span>GPU、数据结构与压测</span></a>
+<div class="sidebar-group-title">手写 mini-sglang</div>
+<a class="nav-link" href="../p2-architecture/"><span class="nav-part">P2.1</span><span>mini-sglang 架构与请求流</span></a>
+<a class="nav-link" href="../p2-forward-kv/"><span class="nav-part">P2.2</span><span>前向生成与 KV Cache</span></a>
+<a class="nav-link" href="../p2-http-batching/"><span class="nav-part">P2.3</span><span>并发服务与连续批处理</span></a>
+<a class="nav-link active" href="../p2-paged-kv/"><span class="nav-part">P2.4</span><span>Paged KV 与显存管理</span></a>
+<a class="nav-link" href="../p2-radix-attention/"><span class="nav-part">P2.5</span><span>RadixAttention 前缀缓存</span></a>
+<a class="nav-link" href="../p2-tp-speculative/"><span class="nav-part">P2.6</span><span>张量并行与投机解码</span></a>
+<div class="sidebar-group-title">生产级 SGLang</div>
+<a class="nav-link" href="../p3-attn-quant/"><span class="nav-part">P3.1</span><span>注意力后端与低精度量化</span></a>
+<a class="nav-link" href="../p3-hicache-scale/"><span class="nav-part">P3.2</span><span>分层缓存与横向扩展</span></a>
+<a class="nav-link" href="../p3-pd-disagg/"><span class="nav-part">P3.3</span><span>Prefill/Decode 分离</span></a>
+<div class="sidebar-group-title">部署与工程实践</div>
+<a class="nav-link" href="../p4-deploy-profile/"><span class="nav-part">P4</span><span>部署、Profiling 与 PR</span></a></aside>
+    <main class="article-wrap">
+      <header class="chapter-header">
+        <div class="chapter-kicker">Part 2.4 · Zero-to-SGLang 交互精学版</div>
+        <h1 class="chapter-title">Paged KV Cache 与显存池页表管理</h1>
+        <p class="chapter-subtitle">虚拟页表映射、零碎片分配与 mha_pool 源码实现</p>
+        <div class="chapter-meta">
+          <span>参考：<a href="https://github.com/datawhalechina/zero-to-sglang" target="_blank" rel="noopener">datawhalechina/zero-to-sglang</a> &amp; <a href="https://github.com/sgl-project/mini-sglang" target="_blank" rel="noopener">sgl-project/mini-sglang</a></span>
+        </div>
+      </header>
+      <article class="prose"><p>KV Cache 的显存占用随并发请求数与序列长度线性增长，是大模型高并发推理的首要显存瓶颈。传统推理引擎采用按最大序列长度预分配连续显存的策略，导致严重的内部碎片、外部碎片与动态扩展开销。现代推理引擎（vLLM、SGLang、<code>mini-sglang</code>）借鉴操作系统虚拟内存的分页思想，通过 <strong>Paged KV Cache</strong> 将「逻辑连续」与「物理连续」彻底解耦，在不改变 Attention 数学语义的前提下，将显存利用率推向极限。</p>
+<div class="guide-hero-grid">
+  <div class="guide-card accent-red">
+    <div class="guide-card-title">连续分配的显存困境</div>
+    <p>按 <code>max_seq_len</code> 预分配引发高达 ~90% 的内部碎片、不连续空洞造成的外部碎片 OOM，以及无法零拷贝共享前缀。</p>
+  </div>
+  <div class="guide-card accent-blue">
+    <div class="guide-card-title">虚拟内存页表抽象</div>
+    <p>通过 <code>Block/Page</code>、<code>Slot</code> 与 <code>page_table</code>（页表）解耦逻辑视图与物理显存，消除外部碎片并支持按需动态追加。</p>
+  </div>
+  <div class="guide-card accent-green">
+    <div class="guide-card-title">PagedAttention 与 Online Softmax</div>
+    <p>按块查表 Gather 非连续 K/V，通过单遍流式 Online Softmax 动态重标定基准，与连续标准 Attention 严格数学等价。</p>
+  </div>
+  <div class="guide-card accent-amber">
+    <div class="guide-card-title">mini-sglang 显存池源码</div>
+    <p>拆解 <code>page_size=1</code> vs <code>16</code> 的粒度权衡、6D 物理张量布局，以及 <code>mha_pool.py</code> / <code>TableManager</code> / <code>CacheManager</code> 实现。</p>
+  </div>
+</div>
+<hr>
+<h2 id="01-连续-kv-cache-的显存困境与核心矛盾"><span class="step-badge">01</span> 连续 KV Cache 的显存困境与核心矛盾</h2>
+<p>在自回归解码的第 $t$ 步，Attention 算子需要访问前 $t-1$ 步全部历史 Token 的 Key 和 Value 向量。为避免重复投影，推理引擎将每层的 K/V 缓存驻留在 HBM 中。由于传统 GPU Attention 内核要求输入张量在显存中物理连续，早期引擎在请求到达时直接按<strong>最大可能序列长度</strong>预分配一块连续缓冲区，典型布局为 <code>[batch, num_layers, max_seq_len, num_kv_heads, head_dim]</code>。</p>
+<figure class="book-figure"><img src="../assets/images/part2/7-1-%E8%BF%9E%E7%BB%ADKVCache%E9%A2%84%E5%88%86%E9%85%8D.png" alt="图 1：传统推理引擎按 max_seq_len 预分配连续 KV Cache 的显存布局" loading="lazy" /><figcaption>图 1：传统推理引擎按 max_seq_len 预分配连续 KV Cache 的显存布局</figcaption></figure>
+<p>在真实生产负载下，静态连续预分配会引发三类结构性显存浪费，使实际有效显存利用率往往仅停留在 <strong>20%–40%</strong>。</p>
+<h3 id="内部碎片internal-fragmentation">内部碎片（Internal Fragmentation）</h3>
+<p>由于自回归生成的终止位置（EOS）在推理前不可预知，引擎只能按最大长度（例如 <code>max_seq_len = 2048</code>）为每条请求预留连续空间。若请求实际仅生成 200 个 Token，剩余 1848 个槽位在请求整个生命周期内都处于锁死闲置状态，浪费比例高达 <strong>90.2%</strong>。更关键的是，<strong>即便提前知晓确切生成长度，连续预分配依然低效</strong>——在生成第 1 个到第 199 个 Token 期间，后续尚未生成的预留空间始终被独占，无法临时借给其他并发短请求复用。</p>
+<figure class="book-figure"><img src="../assets/images/part2/7-2-KVCache%E5%86%85%E9%83%A8%E7%A2%8E%E7%89%87.png" alt="图 2：请求实际长度远小于预分配 max_seq_len 导致的内部碎片浪费" loading="lazy" /><figcaption>图 2：请求实际长度远小于预分配 max_seq_len 导致的内部碎片浪费</figcaption></figure>
+<h3 id="外部碎片external-fragmentation">外部碎片（External Fragmentation）</h3>
+<p>不同请求的 Prompt 长度与生成长度差异悬殊，导致每次申请和释放的连续显存块大小各不相同。当长短请求高频交替到达与完成时，HBM 中会被切割出大量离散的空闲空洞。由于连续性约束，<strong>总空闲显存充足却无法满足单次连续分配</strong>的情况极易触发 OOM：</p>
+<blockquote>
+<p><strong>典型外部碎片案例</strong>：当前显存池总计剩余 <strong>3.60 GiB</strong> 空闲空间，但被切分为 5 个不连续片段（<code>512 MiB</code>、<code>256 MiB</code>、<code>1024 MiB</code>、<code>768 MiB</code>、<code>1024 MiB</code>）。此时第 11 条请求需要 <code>1.50 GiB</code> 连续空间——尽管总空闲量超过需求的 2 倍，但最大连续片段仅有 <code>1024 MiB</code>，分配直接失败。</p>
+</blockquote>
+<figure class="book-figure"><img src="../assets/images/part2/7-3-KVCache%E5%A4%96%E9%83%A8%E7%A2%8E%E7%89%87.png" alt="图 3：长短请求交替分配释放留下的离散显存空洞（外部碎片）" loading="lazy" /><figcaption>图 3：长短请求交替分配释放留下的离散显存空洞（外部碎片）</figcaption></figure>
+<h3 id="动态扩展与前缀共享受阻">动态扩展与前缀共享受阻</h3>
+<p>除了静态碎片，连续布局还破坏了两项核心推理能力：</p>
+<ol>
+<li><strong>动态扩展代价高昂</strong>：若初始仅分配较小连续区，随序列增长必须周期性执行 <code>Realloc + Device-to-Device Copy</code> 迁移全部历史 K/V，既消耗宝贵的 HBM 带宽，又可能因找不到更大的连续空洞而失败。</li>
+<li><strong>无法零拷贝共享前缀</strong>：在共享 System Prompt、多轮对话历史、Parallel Sampling 与 Beam Search 场景下，多条序列共用相同前缀的 K/V。连续布局下每个序列只能各自维护独立副本，必须物理拷贝前缀 KV，无法以引用方式共享。</li>
+</ol>
+<div class="intuition-box"><p class="box-label">核心矛盾与解耦原则</p>
+<p>KV 显存管理的本质冲突在于：<strong>高效显存管理要求按需分配与物理非连续存储，而 Attention 算子要求读取完整历史序列的逻辑连续视图</strong>。</p>
+<p>分页机制通过引入间接映射层将两者彻底解耦：物理显存被划分为等大的固定单元（Page / Block），按需离散分配；每条请求通过一张 <strong>页表（Block Table / <code>page_table</code>）</strong> 维护逻辑位置到物理单元的映射。由此同时达成三个目标：</p>
+<ul>
+<li><strong>外部碎片归零</strong>：所有物理页等大且完全等价，任意空闲页可服务于任意请求；</li>
+<li><strong>内部碎片有界</strong>：至多只发生在序列末尾最后一页，浪费严格小于 $1$ 个 Page（当 <code>page_size = 1</code> 时内部碎片亦归零）；</li>
+<li><strong>动态扩展与前缀共享原生支持</strong>：序列增长只需追加新页号到页表；多条请求只需在页表中指向同一批物理页即可零拷贝共享前缀。</li>
+</ul>
+</div>
+<figure class="book-figure"><img src="../assets/images/part2/7-4-%E5%88%86%E9%A1%B5KVCache%E6%98%A0%E5%B0%84.png" alt="图 4：分页 KV Cache 通过页表映射实现逻辑连续与物理离散的解耦" loading="lazy" /><figcaption>图 4：分页 KV Cache 通过页表映射实现逻辑连续与物理离散的解耦</figcaption></figure>
+<hr>
+<h2 id="02-虚拟内存页表抽象pageslot-与-pagetable"><span class="step-badge">02</span> 虚拟内存页表抽象：Page、Slot 与 <code>page_table</code></h2>
+<p>分页 KV Cache 的架构设计直接同构于操作系统的虚拟内存子系统（Virtual Memory）：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">操作系统虚拟内存</th>
+<th style="text-align:left">LLM 推理引擎（vLLM 术语）</th>
+<th style="text-align:left">LLM 推理引擎（SGLang / <code>mini-sglang</code> 术语）</th>
+<th style="text-align:left">核心职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">进程（Process）</td>
+<td style="text-align:left">请求 / 序列（Request / Sequence）</td>
+<td style="text-align:left">请求（<code>Req</code>），分配槽位 <code>table_idx</code></td>
+<td style="text-align:left">拥有独立的逻辑地址空间</td>
+</tr>
+<tr>
+<td style="text-align:left">虚拟页（Virtual Page）</td>
+<td style="text-align:left">逻辑块（Logical Block）</td>
+<td style="text-align:left">逻辑位置索引 <code>pos</code> / 逻辑页 <code>pos // page_size</code></td>
+<td style="text-align:left">面向算子的连续逻辑视图</td>
+</tr>
+<tr>
+<td style="text-align:left">物理页帧（Physical Frame）</td>
+<td style="text-align:left">物理块（Physical Block）</td>
+<td style="text-align:left">物理页（Physical Page，编号 <code>0 .. num_pages-1</code>）</td>
+<td style="text-align:left">显存池分配与回收的最小单元</td>
+</tr>
+<tr>
+<td style="text-align:left">页内偏移（Page Offset）</td>
+<td style="text-align:left">块内槽位（Slot）</td>
+<td style="text-align:left">页内槽位 <code>pos % page_size</code></td>
+<td style="text-align:left">定位单个 Token 的 K/V 向量</td>
+</tr>
+<tr>
+<td style="text-align:left">页表（Page Table）</td>
+<td style="text-align:left">块表（Block Table）</td>
+<td style="text-align:left"><code>page_table</code> / <code>req_to_token_pool</code></td>
+<td style="text-align:left">维护逻辑索引到物理位置的映射</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="三级寻址链路与地址翻译">三级寻址链路与地址翻译</h3>
+<p>引擎启动时，根据加载权重后的剩余 HBM 容量预先划定一块全局静态 KV 显存池，并将其切分为固定数量的等大物理块（<strong>Block / Page</strong>）；块内存放单个 Token K/V 向量的微观单元称为 <strong>Slot</strong>；连接逻辑顺序与物理位置的数据结构则是 <strong>Block Table / <code>page_table</code></strong>（CPU 端用于调度器的准入与分配决策，GPU 端驻留显存供 Attention Kernel 实时查表）。</p>
+<p>任意 Token 从序列位置到真实 HBM 地址的翻译遵循严格的三级映射链路：</p>
+<p>\[\text{Token 绝对位置 } p \longrightarrow (\text{逻辑块号}, \text{块内偏移}) \xrightarrow{\text{page\_table}} (\text{物理块号}, \text{Slot}) \longrightarrow \text{物理 KV 显存地址}\]</p>
+<div class="formula-card"><p class="box-label">地址翻译公式</p>
+<p>设分页大小为 $b = \text{page\_size}$（每页容纳的 Token 数），请求 $\text{req}$ 序列中第 $p$ 个 Token（$p \ge 0$）的物理定位如下：</p>
+<p>\[
+\text{logical\_page} = \left\lfloor \frac{p}{b} \right\rfloor, \qquad \text{slot\_offset} = p \bmod b
+\]</p>
+<p>\[
+\text{physical\_page} = \text{block\_table}[\text{req\_id}][\text{logical\_page}]
+\]</p>
+<p>\[
+\text{physical\_slot} = \text{physical\_page} \times b + \text{slot\_offset}
+\]</p>
+<p><strong>示例</strong>：设序列长度为 $50$ 个 Token、$b = 16$。该序列被划分为 $\lceil 50 / 16 \rceil = 4$ 个逻辑块：Block 0（Token 0–15）、Block 1（Token 16–31）、Block 2（Token 32–47）与 Block 3（Token 48–49，末尾仅填充 2 个有效 Slot）。调度器从空闲池依次分配离散物理块 <code>[12, 7, 42, 3]</code> 并写入页表。当内核读取第 $p = 35$ 个 Token 时：$\text{logical\_page} = \lfloor 35 / 16 \rfloor = 2$，$\text{slot\_offset} = 35 \bmod 16 = 3$，查表得 $\text{physical\_page} = 42$，最终直接定位到物理块 42 的第 3 号槽位（全局槽位 $42 \times 16 + 3 = 675$）。</p>
+</div>
+<figure class="book-figure"><img src="../assets/images/part2/7-5-%E9%80%BB%E8%BE%91%E5%9D%97%E5%88%B0%E7%89%A9%E7%90%86%E5%9D%97%E6%98%A0%E5%B0%84.png" alt="图 5：50-Token 序列按逻辑块划分并通过 Block Table 映射到离散物理块的完整过程" loading="lazy" /><figcaption>图 5：50-Token 序列按逻辑块划分并通过 Block Table 映射到离散物理块的完整过程</figcaption></figure>
+<h3 id="交互实验物理显存池与页表动态分配">交互实验：物理显存池与页表动态分配</h3>
+<p>下方交互模拟器展示了包含 16 个物理槽位（<code>P0</code>–<code>P15</code>）的 KV 显存池。点击按钮为 <code>Req A</code>、<code>Req B</code> 追加物理页，再尝试<strong>释放 <code>Req A</code></strong> 并继续为 <code>Req B</code> 分配，观察两项关键性质：</p>
+<ol>
+<li>同一请求的页表记录的是<strong>完全离散的物理页号</strong>，但在 Attention 视角下拼出连续序列；</li>
+<li><code>Req A</code> 释放后留下的分散槽位（如 <code>P0, P3, P7</code>）立即可被 <code>Req B</code> 无缝接管，<strong>彻底不存在外部碎片</strong>。</li>
+</ol>
+<div class="interactive-widget" data-widget="sgl-paged-kv"></div>
+<hr>
+<h2 id="03-分页粒度抉择token-级pagesize-1vs-block-级pagesize-16"><span class="step-badge">03</span> 分页粒度抉择：Token 级（<code>page_size = 1</code>）vs Block 级（<code>page_size = 16</code>）</h2>
+<p>分页机制落地到不同推理框架时，最关键的架构分歧在于 <strong>分页粒度 $b = \text{page\_size}$ 的选择</strong>——以 vLLM 为代表的 Block 级分页（默认 <code>page_size = 16</code>），与以 SGLang / <code>mini-sglang</code> 为代表的 Token 级分页（默认 <code>page_size = 1</code>）。</p>
+<div class="compare-grid">
+<div class="compare-card"><h4>Block 级分页（vLLM 默认 <code>page_size = 16</code>）</h4>
+    <p><strong>设计取向</strong>：以 16/32/64 Token 为固定分配块，压缩页表体积与查表次数。</p>
+    <p><strong>优势</strong>：块内 16 个 Token 在物理 HBM 中连续存放，利于向量化加载与硬件对齐（如 NVIDIA Blackwell TRT-LLM 后端强制要求 <code>page_size ∈ {16, 32, 64}</code>）。</p>
+    <p><strong>代价</strong>：每条活跃序列末尾平均浪费 $(b-1)/2$ 个 Token（最多 $b-1$ 个）内部碎片；Prefix Caching 必须按块边界对齐，未满整块的公共前缀无法命中或复用。</p></div>
+<div class="compare-card"><h4>Token 级分页（SGLang / <code>mini-sglang</code> 默认 <code>page_size = 1</code>）</h4>
+    <p><strong>设计取向</strong>：物理池与页表默认按单 Token 粒度编址，将分页与前缀树管理彻底统一。</p>
+    <p><strong>优势</strong>：<strong>内部碎片严格为 0</strong>；与 <strong>RadixAttention</strong> 基数树无缝契合——任意 Token 长度的公共前缀均可精确命中、原地分裂（Split）与逐 Token 精细驱逐，无需按 16-token 向下取整截断。</p>
+    <p><strong>代价</strong>：页表条目数放大为块级的 $b$ 倍，且 Attention 后端需具备高效处理 <code>page_size = 1</code> 离散索引的能力（FlashInfer、FlashAttention-3 均已原生优化）。</p></div>
+</div>
+<h3 id="页表显存开销的工程定量账本">页表显存开销的工程定量账本</h3>
+<p>直觉上容易担心 <code>page_size = 1</code> 会让页表占用过多显存，但实际计算表明其代价微乎其微。以 <code>mini-sglang</code> 默认并发上限 <code>max_running_req = 256</code>、上下文长度 <code>max_seq_len = 32768</code>、索引类型 <code>torch.int32</code>（4 字节）为例：</p>
+<p>\[
+\text{Mem}(\text{page\_table}) = (256 + 1) \times 32768 \times 4\text{ B} \approx 32.1\text{ MiB}
+\]</p>
+<p>在 80 GiB H100/A100 显存中，<code>32.1 MiB</code> 仅占总显存的 <strong>$0.04\%$</strong>。而省下的内部碎片在高并发短序列场景（例如 256 并发 × 平均 7.5 Token 浪费 × 144 KiB/Token）即可轻松达到 <strong>270 MiB 以上</strong>，更不用说 Token 级精确前缀命中带来的计算与显存收益。</p>
+<h3 id="生产级与-mini-sglang-的双模式兼容设计">生产级与 <code>mini-sglang</code> 的双模式兼容设计</h3>
+<p>SGLang 与 <code>mini-sglang</code> 并没有把系统写死为 <code>page_size = 1</code>，而是采用<strong>「统一 Token 级逻辑页表 + 可配置物理页粒度」</strong>的兼容架构：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">对比维度</th>
+<th style="text-align:left"><code>page_size = 1</code>（SGLang / <code>mini-sglang</code> 默认）</th>
+<th style="text-align:left"><code>page_size = 16 / 64</code>（vLLM / TRT-LLM 后端）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">内部碎片上限</td>
+<td style="text-align:left">$0$ Token / 请求</td>
+<td style="text-align:left">$b - 1$ Token / 请求</td>
+</tr>
+<tr>
+<td style="text-align:left">Radix Tree 前缀匹配精度</td>
+<td style="text-align:left">任意单 Token 边界精确命中与分裂</td>
+<td style="text-align:left">须按 <code>page_size</code> 对齐切分与驱逐</td>
+</tr>
+<tr>
+<td style="text-align:left">全局 <code>page_table</code> 存储内容（<code>mini-sglang</code>）</td>
+<td style="text-align:left">直接存 Token 级 raw slot 索引</td>
+<td style="text-align:left"><strong>仍存 Token 级 raw slot 索引</strong>，送入内核前按步长 <code>::page_size</code> 切片并整除 <code>page_size</code></td>
+</tr>
+<tr>
+<td style="text-align:left">典型适配内核</td>
+<td style="text-align:left">FlashInfer、FA3（Hopper）</td>
+<td style="text-align:left">vLLM PagedAttention、TRT-LLM（Blackwell SM100 默认覆盖为 <code>64</code>）</td>
+</tr>
+</tbody>
+</table></div>
+<p class="takeaway"><strong>工程法则：</strong>在 <code>mini-sglang</code> 中，<code>EngineConfig.page_size</code> 默认值为 <code>1</code>；只有当自动探测到 SM100 启用 <code>trtllm</code> 后端时（见 <code>engine/engine.py:_adjust_config</code>），才会强制将其覆盖为 <code>64</code> 以满足硬件内核约束。全局 <code>page_table</code> 始终维持 Token 级统一视图，极大简化了调度器与 RadixCache 的代码复杂度。</p>
+<hr>
+<h2 id="04-pagedattention-与-online-softmax非连续显存上的精确计算"><span class="step-badge">04</span> PagedAttention 与 Online Softmax：非连续显存上的精确计算</h2>
+<p>有了逻辑到物理的页表映射后，核心算子挑战随之而来：<strong>Attention 需要对当前 Query 与全部历史 Key/Value 计算缩放点积与 Softmax 加权和，但这些 K/V 分散在不同的物理页中</strong>。PagedAttention 通过<strong>块级 Gather 读取 + Online Softmax 流式累积</strong>，在不重构连续大张量的前提下，完成与标准 Attention <strong>严格数学等价</strong>的计算。</p>
+<h3 id="块级迭代读取流程">块级迭代读取流程</h3>
+<p>对第 $i$ 个查询向量 $q_i$，设其可见 KV 长度为 $L_i$（因果解码中通常 $L_i = i + 1$，或等于该请求当前已缓存总长度），分页大小为 $b$。GPU 内核按以下四步执行：</p>
+<ol>
+<li><strong>确定逻辑页数</strong>：需遍历的逻辑页数量为 $N_i = \lceil L_i / b \rceil$。</li>
+<li><strong>逐页查表 Gather</strong>：遍历逻辑页 $j = 0, 1, \dots, N_i - 1$，读取 <code>block_table[req_id][j]</code> 获取物理页号，将该物理页内全部有效 Slot 的 K/V 加载到片上共享内存（SRAM）。</li>
+<li><strong>块内点积与因果掩码</strong>：逻辑页 $j$ 内第 $t \in \{0, \dots, b-1\}$ 个槽位对应的全局位置为 $p = jb + t$（最后一页仅处理 $p < L_i$ 的有效槽位）。计算局部注意力分数并施加因果掩码：</li>
+</ol>
+<p>\[
+s_{i,j,t} = \frac{q_i^\top k_{j,t}}{\sqrt{d}}, \qquad
+\tilde{s}_{i,j,t} =
+\begin{cases}
+s_{i,j,t}, & p \le i, \\
+-\infty, & p > i.
+\end{cases}
+\]</p>
+<ol start="4">
+<li><strong>跨块 Online Softmax 累积</strong>：维护三个运行统计量——运行最大值 $m_i$、归一化分母（指数和）$\ell_i$ 与未归一化加权输出 $O_i$，读完一页即原地更新并丢弃该页 K/V，无需回读。</li>
+</ol>
+<h3 id="数学等价性严格证明">数学等价性严格证明</h3>
+<p>数值稳定的标准 Softmax 通常需要<strong>两遍遍历</strong>：第一遍扫描全序列求出全局最大值 $m = \max_r \tilde{s}_{i,r}$ 防止 $\exp(\cdot)$ 上溢，第二遍再计算指数和 $\ell$ 与加权输出 $O$。而在单遍流式分块读取的 PagedAttention 中，读到第 $j$ 块时无法预知后续块是否存在更大的分数。</p>
+<p>Online Softmax（Milakov &amp; Gimelshein, 2018；FlashAttention 采用同一递推）通过<strong>动态重标定基准</strong>彻底解决了单遍精确归一化问题。</p>
+<div class="formula-card"><p class="box-label">公式推导 · Online Softmax 分块合并与等价性证明</p>
+<p>对固定查询 $q_i$，维护绑定三元组 $(m_i, \ell_i, O_i)$，初始化为：</p>
+<p>\[
+m_i = -\infty, \qquad \ell_i = 0, \qquad O_i = \mathbf{0}
+\]</p>
+<p>在任意时刻，循环不变式保证 $\ell_i$ 与 $O_i$ <strong>始终共享同一个基准 $m_i$</strong>：</p>
+<p>\[
+\ell_i = \sum_{\text{已见有效 } r} e^{\tilde{s}_{i,r} - m_i}, \qquad O_i = \sum_{\text{已见有效 } r} e^{\tilde{s}_{i,r} - m_i} v_r
+\]</p>
+<p>当读取新逻辑块 $\mathcal{B}_j$（若块内全被因果掩码屏蔽则直接跳过）时，先计算以块内局部最大值 $m_{i,j}$ 为基准的局部统计量：</p>
+<p>\[
+m_{i,j} = \max_{t \in \mathcal{B}_j} \tilde{s}_{i,j,t}, \qquad
+\ell_{i,j} = \sum_{t \in \mathcal{B}_j} e^{\tilde{s}_{i,j,t} - m_{i,j}}, \qquad
+O_{i,j} = \sum_{t \in \mathcal{B}_j} e^{\tilde{s}_{i,j,t} - m_{i,j}} v_{j,t}
+\]</p>
+<p>由于旧累积量以 $m_i$ 为基准、新块以 $m_{i,j}$ 为基准，<strong>不同基准的指数和不能直接相加</strong>。利用恒等式 $e^{s - m_{\text{old}}} \cdot e^{m_{\text{old}} - m_{\text{new}}} = e^{s - m_{\text{new}}}$，执行三步合并：</p>
+<p><strong>第一步（更新全局运行最大值）</strong>：</p>
+<p>\[
+m_i' = \max(m_i, m_{i,j})
+\]</p>
+<p><strong>第二步（计算双方缩放因子，保证 $\le 1$ 绝不上溢）</strong>：</p>
+<p>\[
+\alpha_{\text{old}} = e^{m_i - m_i'}, \qquad \alpha_{\text{new}} = e^{m_{i,j} - m_i'}
+\]</p>
+<p><strong>第三步（统一换算到新基准 $m_i'$ 后同步累加）</strong>：</p>
+<p>\[
+\ell_i' = \ell_i \cdot e^{m_i - m_i'} + \ell_{i,j} \cdot e^{m_{i,j} - m_i'}
+\]</p>
+<p>\[
+O_i' = O_i \cdot e^{m_i - m_i'} + O_{i,j} \cdot e^{m_{i,j} - m_i'}
+\]</p>
+<p><strong>代数展开验证循环不变式</strong>：将旧定义与新块定义代入 $\ell_i'$：</p>
+<p>\[
+\ell_i' = \left(\sum_{\text{已见}} e^{\tilde{s} - m_i}\right) e^{m_i - m_i'} + \left(\sum_{t \in \mathcal{B}_j} e^{\tilde{s}_{i,j,t} - m_{i,j}}\right) e^{m_{i,j} - m_i'} = \sum_{\text{已见} \cup \mathcal{B}_j} e^{\tilde{s} - m_i'}
+\]</p>
+<p>同理可得 $O_i' = \sum_{\text{已见} \cup \mathcal{B}_j} e^{\tilde{s} - m_i'} v$。当全部逻辑块处理完毕后，$m_i$ 已收敛为全序列全局最大值，最终归一化输出为：</p>
+<p>\[
+o_i = \frac{O_i}{\ell_i} = \frac{\sum_{j,t} e^{\tilde{s}_{i,j,t} - m_i} v_{j,t}}{\sum_{j,t} e^{\tilde{s}_{i,j,t} - m_i}} = \frac{e^{-m_i} \sum_{j,t} e^{\tilde{s}_{i,j,t}} v_{j,t}}{e^{-m_i} \sum_{j,t} e^{\tilde{s}_{i,j,t}}} = \frac{\sum_{j,t} e^{\tilde{s}_{i,j,t}} v_{j,t}}{\sum_{j,t} e^{\tilde{s}_{i,j,t}}}
+\]</p>
+<p>分子分母的公因子 $e^{-m_i}$ 精确抵消。由此证明：<strong>PagedAttention 仅改变了 K/V 的内存寻址路径，未改变 Attention 的数学定义</strong>；实际执行时仅存在浮点加法结合律引起的极小舍入误差，绝非算法近似。</p>
+</div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">算子环节</th>
+<th style="text-align:left">标准连续 Attention</th>
+<th style="text-align:left">PagedAttention</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">K/V 内存寻址</td>
+<td style="text-align:left">直接按步长读取连续 K/V 张量</td>
+<td style="text-align:left">通过 <code>page_table</code> 间接寻址，逐页 Gather 离散 K/V</td>
+</tr>
+<tr>
+<td style="text-align:left">Softmax 归一化</td>
+<td style="text-align:left">一次性（或全局两遍）归一化</td>
+<td style="text-align:left">单遍流式 Online Softmax 分块递推与基准重标定</td>
+</tr>
+<tr>
+<td style="text-align:left">矩阵计算形态</td>
+<td style="text-align:left">整块 QK / PV 矩阵乘</td>
+<td style="text-align:left">逐页局部矩阵乘 + 运行态 $(m_i, \ell_i, O_i)$ 同步累积</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="非连续访存的-gpu-内核优化">非连续访存的 GPU 内核优化</h3>
+<p>尽管页表引入了一层间接寻址，现代 PagedAttention 内核（FlashInfer / FA3 / vLLM PagedAttention）通过三项 GPU 硬件级优化将额外开销压缩到可忽略水平：</p>
+<ol>
+<li><strong>内存合并（Memory Coalescing）</strong>：尽管不同物理页在 HBM 中离散分布，但单个 Token 的单个头向量（<code>head_dim = 128</code>，FP16/BF16 下恰好 <code>256 B</code>，覆盖 2 条 128 B Cache Line）在物理内存中严格连续。内核将同一 Warp 内的相邻线程映射到同一 Token 的相邻 <code>head_dim</code> 维度，确保每次全局内存事务满带宽合并读取。</li>
+<li><strong>共享内存暂存（Shared Memory Staging）</strong>：通过异步拷贝（如 Ampere <code>cp.async</code> 或 Hopper <code>TMA</code>）先将离散物理页的 K/V 批量预取至片上 SRAM，再在寄存器/SRAM 上完成密集点积，以计算流水线掩盖 HBM 离散寻址延迟。</li>
+<li><strong>跨 KV 维度并行切分（SplitKV / FlashDecoding）</strong>：Decode 阶段单请求 Query 长度仅为 1，单个 CTA 顺序遍历数千个物理页会导致 SM 利用率极低；内核将长序列的逻辑页列表切分为多个分片交由多个 CTA 并行计算局部 $(m, \ell, O)$，最后由 Reduction 核用完全相同的 Online Softmax 公式合并（详见 Part 3.1）。</li>
+</ol>
+<hr>
+<h2 id="05-mini-sglang-真实源码剖析显存池页表与分配器"><span class="step-badge">05</span> <code>mini-sglang</code> 真实源码剖析：显存池、页表与分配器</h2>
+<p>理解原理后，我们直接切入 <code>mini-sglang</code> 的真实代码库，完整追踪一条请求从 <strong>显存池初始化 → 页表槽位申请 → 分页物理分配 → K/V 写入 → Attention 查表 → 释放回收</strong> 的全链路实现。涉及的核心文件包括：</p>
+<ul>
+<li><code>python/minisgl/kvcache/base.py</code>：显存池与前缀缓存的抽象基类契约</li>
+<li><code>python/minisgl/kvcache/mha_pool.py</code>：6D 物理 KV 张量池 <code>MHAKVCache</code></li>
+<li><code>python/minisgl/engine/engine.py</code>：HBM 容量探测、<code>page_table</code> 128B 对齐与 Dummy Page 保护</li>
+<li><code>python/minisgl/scheduler/table.py</code>：请求槽位与全局 <code>page_table</code> / <code>token_pool</code> 管理器 <code>TableManager</code></li>
+<li><code>python/minisgl/scheduler/cache.py</code>：页表写入、空闲池管理与驱逐联动 <code>CacheManager</code></li>
+<li><code>python/minisgl/attention/fa.py</code>：Token 级全局页表向 Attention 内核页表的适配</li>
+</ul>
+<h3 id="物理-kv-张量的精确-6d-内存布局">物理 KV 张量的精确 6D 内存布局</h3>
+<p>在 <code>minisgl/kvcache/mha_pool.py</code> 中，<code>MHAKVCache</code> 用<strong>一次连续的 <code>torch.empty</code> 调用</strong>分配整块全局 KV 显存池，其精确张量形状为 6 维：</p>
+<pre><code class="hljs language-text">_kv_buffer.shape = [2, num_layers, num_pages, page_size, local_kv_heads, head_dim]
+                    │      │           │          │             │            │
+                    │      │           │          │             │            └─ 最内层连续：单头维度 (如 128)，保障 Warp 合并访存
+                    │      │           │          │             └─ 按 TP 切分后的本卡 KV 头数：div_even(num_kv_heads, tp_size)
+                    │      │           │          └─ 每页 Token 数（默认 1；TRT-LLM 后端可为 16/32/64）
+                    │      │           └─ 物理总页数：Engine 传入 (self.num_pages + 1)，含 1 个末尾 Dummy Page
+                    │      └─ Transformer 层数：k_cache(layer_id) 直接切片返回 4D 连续视图
+                    └─ 0 = Key Pool (_k_buffer), 1 = Value Pool (_v_buffer)
+</code></pre>
+<p>这一布局隐藏着三个精妙的工程细节：</p>
+<ol>
+<li><strong>写入视图展平（Zero-Copy <code>.view</code>）</strong>：调用 <code>store_kv(k, v, out_loc, layer_id)</code> 时，无需手动拆解 <code>(page_id, slot_offset)</code>。<code>MHAKVCache</code> 预先记录 <code>_storage_shape = (num_pages * page_size, local_kv_heads, head_dim)</code>，直接将单层 <code>_k_buffer[layer_id]</code> 零拷贝 <code>view</code> 成 Token 槽位一维扁平池，再交由 JIT 编译的 CUDA 核 <code>store_cache</code>（<code>minisgl/kernel/store.py</code>）以 <code>out_loc</code> 为目标槽位索引并行散射写入 K/V。</li>
+<li><strong>容量自动探测与跨 TP 同步</strong>：在 <code>Engine._determine_num_pages</code>（<code>minisgl/engine/engine.py</code>）中，系统先通过 <code>all_reduce(MIN)</code> 同步所有 TP Rank 的最小剩余显存（若各卡显存差超过 2 GiB 则直接报错终止），再严格计算单页占用字节数与可分配总页数：</li>
+</ol>
+<p>\[
+\text{cache\_per\_page} = 2 \times \text{num\_layers} \times \text{page\_size} \times \text{local\_kv\_heads} \times \text{head\_dim} \times \text{sizeof}(\text{dtype})
+\]</p>
+<p>\[
+\text{num\_pages} = \left\lfloor \frac{\lfloor \text{memory\_ratio} \cdot M_{\text{free,init}} \rfloor - M_{\text{model}}}{\text{cache\_per\_page}} \right\rfloor
+\]</p>
+<ol start="3">
+<li><strong>Dummy Page 与 128 字节页表对齐</strong>：为了配合 <strong>CUDA Graph</strong> 将任意小 Batch 补齐（Pad）到预设静态 Batch Size 执行，引擎在初始化时做两处防御性设计：
+<ul>
+<li>KV 池实际申请 <code>num_pages + 1</code> 页，末尾多出的第 <code>num_pages</code> 号页（槽位起始 <code>num_tokens = num_pages * page_size</code>）专供 <code>dummy_req</code> 写入垃圾 K/V，<strong>绝不污染有效请求数据，也不会触发 CUDA 非法显存访问（IMA）</strong>；</li>
+<li>全局 <code>page_table</code> 形状为 <code>(max_running_req + 1, _align_up_32(max_seq_len))</code>，列数向上对齐到 32 的倍数（<code>32 × 4B = 128B</code>，严格对齐 GPU L2 Cache Line），最后一行 <code>page_table[max_running_req]</code> 全部填满 <code>num_tokens</code> 指向 Dummy Page。</li>
+</ul>
+</li>
+</ol>
+<h3 id="tablemanagercachemanager-与调度器协同数据流"><code>TableManager</code>、<code>CacheManager</code> 与调度器协同数据流</h3>
+<p>在每一步调度（<code>Scheduler._prepare_batch</code>）中，三大组件协同完成一次分页前向的准备：</p>
+<ol>
+<li><strong>请求准入分配行号（<code>TableManager</code>）</strong>：<code>TableManager</code> 维护一个长度为 <code>max_running_reqs</code> 的空闲行栈 <code>_free_slots</code>。新请求进入时调用 <code>allocate()</code> 弹出一个行号 <code>table_idx</code>，请求结束时 <code>free(table_idx)</code> 归还。它同时持有 <code>page_table</code> 与同形状的 <code>token_pool</code>（GPU 端存放每个请求每个逻辑位置的 <code>token_id</code>，使 Overlap Scheduling 期间 GPU 可直接索引下一步输入，无需等待 CPU 同步）。</li>
+<li><strong>增量分页分配（<code>CacheManager.allocate_paged</code>）</strong>：对当前 Batch 中的每条请求，根据已缓存长度 <code>req.cached_len</code> 和本步目标长度 <code>req.device_len</code>，计算增量页区间 <code>[div_ceil(cached_len, page_size), div_ceil(device_len, page_size))</code>。<code>free_slots</code> 以页首槽位号对齐存放（例如 <code>page_size=2</code> 时为 <code>[0, 2, 4, ...]</code>）；若空闲页不足，自动调用 <code>prefix_cache.evict(...)</code> 从 RadixCache 驱逐未锁定前缀回收物理页。分配得到的页首经 <code>_page_to_token</code> 展开为连续槽位号，通过 <code>pin_memory</code> 异步写入 <code>page_table[table_idxs, offsets]</code>。</li>
+<li><strong>生成写入定位 <code>batch.out_loc</code></strong>：在 <code>scheduler.py</code> 第 210 行，仅需一行张量高级索引 <code>batch.out_loc = self.engine.page_table[input_mapping]</code>，即可一次性取出本步所有待计算 Token 对应的物理 KV 写入槽位，传入 <code>MHAKVCache.store_kv</code>。</li>
+<li><strong>Attention 后端页表适配（<code>attention/fa.py</code>）</strong>：<code>FlashAttentionBackend.prepare_metadata</code> 从全局 <code>page_table</code> 切片提取当前 Batch 的活跃行；当 <code>page_size &gt; 1</code> 时，按步长 <code>::self.page_size</code> 采样并执行 <code>div_(self.page_size, rounding_mode=&quot;floor&quot;)</code>，瞬间将 Token 级 raw location 转换为内核需要的块号。</li>
+<li><strong>批量延迟释放与守恒自检</strong>：<code>CacheManager</code> 提供 <code>lazy_free_region()</code> 上下文管理器，将单步结束时多条请求触发的 <code>_free</code> 收集到列表，退出上下文时合并为<strong>单次 <code>torch.cat</code></strong>，避免高频小张量拼接开销；并在调度器空闲时调用 <code>check_integrity()</code> 校验显存守恒不变量：</li>
+</ol>
+<p>\[
+\text{len}(\text{free\_slots}) + \frac{\text{prefix\_cache.size\_info.total\_size}}{\text{page\_size}} \equiv \text{num\_pages}
+\]</p>
+<details class="problem-details"><summary>点击展开完整源码走读：base.py / mha_pool.py / table.py / cache.py</summary><div class="details-body"><h4>1. <code>minisgl/kvcache/base.py</code>：物理池与前缀缓存接口解耦</h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">BaseKVCachePool</span>(<span class="hljs-title class_ inherited__">ABC</span>):
+<span class="hljs-meta">    @abstractmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">k_cache</span>(<span class="hljs-params">self, index: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor: ...
+<span class="hljs-meta">    @abstractmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">v_cache</span>(<span class="hljs-params">self, index: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor: ...
+<span class="hljs-meta">    @abstractmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">store_kv</span>(<span class="hljs-params">
+        self, k: torch.Tensor, v: torch.Tensor, out_loc: torch.Tensor, layer_id: <span class="hljs-built_in">int</span>
+    </span>) -&gt; <span class="hljs-literal">None</span>: ...
+<span class="hljs-meta">    @property</span>
+<span class="hljs-meta">    @abstractmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">device</span>(<span class="hljs-params">self</span>) -&gt; torch.device: ...
+<span class="hljs-meta">    @property</span>
+<span class="hljs-meta">    @abstractmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">dtype</span>(<span class="hljs-params">self</span>) -&gt; torch.dtype: ...
+<span class="hljs-meta">    @property</span>
+<span class="hljs-meta">    @abstractmethod</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">num_layers</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>: ...
+</code></pre>
+<p><code>BaseKVCachePool</code> 只关心<strong>物理显存怎么存、怎么写</strong>；前缀匹配、锁定引用计数与 LRU 驱逐策略全部隔离在 <code>BasePrefixCache</code> 接口（<code>match_prefix</code> / <code>insert_prefix</code> / <code>lock_handle</code> / <code>evict</code>）中，从而支持无痛切换 <code>naive</code> 与 <code>radix</code> 两种缓存策略。</p>
+<h4>2. <code>minisgl/kvcache/mha_pool.py</code>：6D 物理 KV 显存池实现</h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">MHAKVCache</span>(<span class="hljs-title class_ inherited__">BaseKVCachePool</span>):
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">
+        self,
+        num_kv_heads: <span class="hljs-built_in">int</span>,
+        num_layers: <span class="hljs-built_in">int</span>,
+        head_dim: <span class="hljs-built_in">int</span>,
+        num_pages: <span class="hljs-built_in">int</span>,
+        page_size: <span class="hljs-built_in">int</span>,
+        dtype: torch.dtype,
+        device: torch.device,
+    </span>) -&gt; <span class="hljs-literal">None</span>:
+        tp_info = get_tp_info()
+        <span class="hljs-comment"># GQA 场景下若 num_kv_heads &lt; tp_size，allow_replicate=True 允许复制 KV 头</span>
+        local_kv_heads = div_even(num_kv_heads, tp_info.size, allow_replicate=<span class="hljs-literal">True</span>)
+        <span class="hljs-comment"># 一次性分配 6D 物理连续显存池，避免多张量碎片</span>
+        <span class="hljs-variable language_">self</span>._kv_buffer = torch.empty(
+            (<span class="hljs-number">2</span>, num_layers, num_pages, page_size, local_kv_heads, head_dim),
+            device=device,
+            dtype=dtype,
+        )
+        <span class="hljs-variable language_">self</span>._num_layers = num_layers
+        <span class="hljs-variable language_">self</span>._k_buffer = <span class="hljs-variable language_">self</span>._kv_buffer[<span class="hljs-number">0</span>]
+        <span class="hljs-variable language_">self</span>._v_buffer = <span class="hljs-variable language_">self</span>._kv_buffer[<span class="hljs-number">1</span>]
+        <span class="hljs-variable language_">self</span>._device = device
+        <span class="hljs-comment"># 扁平化写入视图：(total_slots, local_kv_heads, head_dim)</span>
+        <span class="hljs-variable language_">self</span>._storage_shape = (num_pages * page_size, local_kv_heads, head_dim)
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">k_cache</span>(<span class="hljs-params">self, index: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>._k_buffer[index]  <span class="hljs-comment"># 返回 [num_pages, page_size, local_kv_heads, head_dim]</span>
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">v_cache</span>(<span class="hljs-params">self, index: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>._v_buffer[index]
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">store_kv</span>(<span class="hljs-params">
+        self, k: torch.Tensor, v: torch.Tensor, out_loc: torch.Tensor, layer_id: <span class="hljs-built_in">int</span>
+    </span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-keyword">from</span> minisgl.kernel <span class="hljs-keyword">import</span> store_cache
+        <span class="hljs-comment"># 通过 JIT CUDA 核按 out_loc 将本步算出的 k, v 并行写入物理槽位</span>
+        store_cache(
+            k_cache=<span class="hljs-variable language_">self</span>._k_buffer[layer_id].view(<span class="hljs-variable language_">self</span>._storage_shape),
+            v_cache=<span class="hljs-variable language_">self</span>._v_buffer[layer_id].view(<span class="hljs-variable language_">self</span>._storage_shape),
+            indices=out_loc,
+            k=k,
+            v=v,
+        )
+</code></pre>
+<h4>3. <code>minisgl/scheduler/table.py</code>：请求槽位与全局表管理器</h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">TableManager</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, max_running_reqs: <span class="hljs-built_in">int</span>, page_table: torch.Tensor</span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-variable language_">self</span>._max_running_reqs = max_running_reqs
+        <span class="hljs-variable language_">self</span>._free_slots = <span class="hljs-built_in">list</span>(<span class="hljs-built_in">range</span>(max_running_reqs))  <span class="hljs-comment"># 可分配的请求行号池</span>
+        <span class="hljs-variable language_">self</span>.page_table = page_table
+        <span class="hljs-comment"># 必须初始化为 0：CUDA Graph 的 dummy_req 也会从 token_pool 读取输入 token_id</span>
+        <span class="hljs-variable language_">self</span>.token_pool = torch.zeros_like(page_table, dtype=torch.int32)
+
+<span class="hljs-meta">    @property</span>
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">available_size</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>._free_slots)
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">allocate</span>(<span class="hljs-params">self</span>) -&gt; <span class="hljs-built_in">int</span>:
+        <span class="hljs-keyword">return</span> <span class="hljs-variable language_">self</span>._free_slots.pop()
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">free</span>(<span class="hljs-params">self, slot: <span class="hljs-built_in">int</span></span>) -&gt; <span class="hljs-literal">None</span>:
+        <span class="hljs-variable language_">self</span>._free_slots.append(slot)
+</code></pre>
+<h4>4. <code>minisgl/scheduler/cache.py</code>：分页分配、驱逐与异步页表回填</h4>
+<pre><code class="hljs language-python"><span class="hljs-keyword">class</span> <span class="hljs-title class_">CacheManager</span>:
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">__init__</span>(<span class="hljs-params">self, num_pages: <span class="hljs-built_in">int</span>, page_size: <span class="hljs-built_in">int</span>, page_table: torch.Tensor, <span class="hljs-built_in">type</span>: <span class="hljs-built_in">str</span></span>):
+        device = page_table.device
+        <span class="hljs-comment"># free_slots 始终页对齐，如 page_size=2 时为 [0, 2, 4, ...]</span>
+        <span class="hljs-variable language_">self</span>.free_slots = torch.arange(num_pages, dtype=torch.int32, device=device) * page_size
+        <span class="hljs-variable language_">self</span>.prefix_cache = create_prefix_cache(device=device, <span class="hljs-built_in">type</span>=<span class="hljs-built_in">type</span>)
+        <span class="hljs-variable language_">self</span>.device = device
+        <span class="hljs-variable language_">self</span>.num_pages = num_pages
+        <span class="hljs-variable language_">self</span>.page_table = page_table
+        <span class="hljs-variable language_">self</span>.page_size = page_size
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">allocate_paged</span>(<span class="hljs-params">self, reqs: <span class="hljs-type">List</span>[Req]</span>) -&gt; <span class="hljs-literal">None</span>:
+        needed_pages = <span class="hljs-number">0</span>
+        allocation_info: <span class="hljs-type">List</span>[<span class="hljs-type">Tuple</span>[<span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>, <span class="hljs-built_in">int</span>]] = []
+        <span class="hljs-keyword">for</span> req <span class="hljs-keyword">in</span> reqs:
+            first_page = div_ceil(req.cached_len, <span class="hljs-variable language_">self</span>.page_size)
+            last_page = div_ceil(req.device_len, <span class="hljs-variable language_">self</span>.page_size)
+            <span class="hljs-keyword">if</span> last_page &gt; first_page:
+                needed_pages += last_page - first_page
+                allocation_info.append((req.table_idx, first_page, last_page))
+        <span class="hljs-keyword">if</span> needed_pages &gt; <span class="hljs-number">0</span>:
+            allocated = <span class="hljs-variable language_">self</span>._page_to_token(<span class="hljs-variable language_">self</span>._allocate(needed_pages))
+            _write_page_table(<span class="hljs-variable language_">self</span>.page_table, allocated, allocation_info, <span class="hljs-variable language_">self</span>.page_size)
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_allocate</span>(<span class="hljs-params">self, needed_pages: <span class="hljs-built_in">int</span></span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">if</span> needed_pages &gt; (free_pages := <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.free_slots)):
+            <span class="hljs-comment"># 空闲池不足时，按需触发 RadixCache LRU 驱逐并回收页首</span>
+            evicted = <span class="hljs-variable language_">self</span>.prefix_cache.evict((needed_pages - free_pages) * <span class="hljs-variable language_">self</span>.page_size)
+            <span class="hljs-variable language_">self</span>.free_slots = torch.cat([<span class="hljs-variable language_">self</span>.free_slots, evicted[:: <span class="hljs-variable language_">self</span>.page_size]])
+            <span class="hljs-keyword">assert</span> <span class="hljs-built_in">len</span>(<span class="hljs-variable language_">self</span>.free_slots) &gt;= needed_pages, <span class="hljs-string">&quot;Eviction did not free enough space.&quot;</span>
+        allocated = <span class="hljs-variable language_">self</span>.free_slots[:needed_pages]
+        <span class="hljs-variable language_">self</span>.free_slots = <span class="hljs-variable language_">self</span>.free_slots[needed_pages:]
+        <span class="hljs-keyword">return</span> allocated
+
+    <span class="hljs-keyword">def</span> <span class="hljs-title function_">_page_to_token</span>(<span class="hljs-params">self, pages: torch.Tensor</span>) -&gt; torch.Tensor:
+        <span class="hljs-keyword">if</span> <span class="hljs-variable language_">self</span>.page_size == <span class="hljs-number">1</span>:
+            <span class="hljs-keyword">return</span> pages
+        <span class="hljs-comment"># 将页首 [p*b] 展开为整页 Token 槽位 [p*b, p*b+1, ..., p*b+b-1]</span>
+        offsets = torch.arange(<span class="hljs-variable language_">self</span>.page_size, device=<span class="hljs-variable language_">self</span>.device, dtype=torch.int32)
+        <span class="hljs-keyword">return</span> (pages.unsqueeze(<span class="hljs-number">1</span>) + offsets).flatten()
+</code></pre>
+</div></details>
+<h3 id="从-mini-sglang-到生产级-sglang-的演进对照">从 <code>mini-sglang</code> 到生产级 SGLang 的演进对照</h3>
+<p><code>mini-sglang</code> 完整保留了生产级 SGLang 显存子系统的核心骨架，便于直接映射到 SGLang 主干代码：</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th style="text-align:left">抽象层级</th>
+<th style="text-align:left"><code>mini-sglang</code> 实现</th>
+<th style="text-align:left">生产级 SGLang 对应模块</th>
+<th style="text-align:left">生产级核心扩展</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left">请求→槽位页表</td>
+<td style="text-align:left"><code>TableManager</code>（<code>page_table</code>）</td>
+<td style="text-align:left"><code>ReqToTokenPool</code>（<code>req_to_token</code>）</td>
+<td style="text-align:left">支持多模态/Speculative 多分支写回与更丰富的池复用统计</td>
+</tr>
+<tr>
+<td style="text-align:left">物理 KV 显存池</td>
+<td style="text-align:left"><code>MHAKVCache</code>（<code>mha_pool.py</code>）</td>
+<td style="text-align:left"><code>MHATokenToKVPool</code> / <code>MLATokenToKVPool</code></td>
+<td style="text-align:left">支持 FP8 KV Cache 量化、DeepSeek <strong>MLA</strong> 压缩 Latent 缓存池（单向量合并存 $c_t^{KV}$ 与 $k_t^R$）、Hybrid/Mamba 状态池</td>
+</tr>
+<tr>
+<td style="text-align:left">空闲槽位分配器</td>
+<td style="text-align:left"><code>CacheManager</code>（<code>free_slots</code>）</td>
+<td style="text-align:left"><code>TokenToKVPoolAllocator</code> / <code>PagedTokenToKVPoolAllocator</code></td>
+<td style="text-align:left">支持 CPU/Disk 分层卸载（<strong>HiCache</strong>）与 PD 分离跨机 RDMA KV 传输缓冲区注册</td>
+</tr>
+</tbody>
+</table></div>
+<hr>
+<h2 id="06-工程总结与自测检验"><span class="step-badge">06</span> 工程总结与自测检验</h2>
+<h3 id="核心工程要点">核心工程要点</h3>
+<ol>
+<li><strong>逻辑与物理彻底解耦</strong>：连续预分配引发 ~90% 内部碎片、不连续空洞导致外部碎片 OOM 以及无法前缀共享；分页机制通过 <code>Page / Slot / page_table</code> 三级映射，将外部碎片降为 $0$，内部碎片限制在至多 $b-1$ 个 Token 内。</li>
+<li><strong>PagedAttention 数学严格等价</strong>：通过 Online Softmax 维护共享基准的运行三元组 $(m_i, \ell_i, O_i)$，在离散物理页上单遍流式累积并动态重标定指数基准，最终约去公因子 $e^{-m_i}$，与连续标准 Attention 严格等价；性能靠 Warp 合并访存与 SRAM 预取掩盖延迟。</li>
+<li><strong>Token 级统一页表是 RadixAttention 的基石</strong>：<code>mini-sglang</code> 默认 <code>page_size = 1</code> 并将全局 <code>page_table</code> 统一按 Token 级 raw slot 编址，配以 <code>num_pages + 1</code> Dummy Page 与 128 B 缓存行对齐，既实现了零内部碎片与 CUDA Graph 安全执行，也为下一章基数树任意长度前缀复用铺平了道路。</li>
+</ol>
+<h3 id="自测思考题">自测思考题</h3>
+<ol>
+<li>合上本章内容，完整画出一条请求从逻辑 Token 序列出发，经逻辑页划分、<code>page_table</code> 查表，到 <code>MHAKVCache</code> 6D 物理张量中具体 Slot 的地址翻译数据流。</li>
+<li>在分页抽象中，<code>Page/Block</code>、<code>Slot</code> 与 <code>page_table</code> 各自扮演什么角色？如果 <code>page_table</code> 中某个逻辑页对应的物理页号被错误篡改（例如指向了另一条活跃请求的物理页或越界页号），分别会引发什么后果？</li>
+<li>PagedAttention 在非连续物理块上执行 Attention，为何与连续内存上的标准 Attention 严格数学等价？请从 Online Softmax 的更新公式出发，说明当新块局部最大值 $m_{i,j} > m_i$ 时，为何旧累积量 $\ell_i$ 与 $O_i$ 必须同步乘以同一个缩放因子 $e^{m_i - m_i'}$。</li>
+</ol>
+<details class="problem-details"><summary>点击展开自测题参考解析</summary><div class="details-body"><ol>
+<li><strong>数据流链路</strong>：Token 绝对位置 $p \to$ 逻辑页 $\lfloor p/b \rfloor$ 与块内偏移 $p \bmod b \to$ 查 <code>page_table[req.table_idx]</code> 得到物理页号 <code>physical_page</code>（在 <code>mini-sglang</code> 中当 $b=1$ 时直接得到物理槽位 <code>out_loc</code>）$\to$ 写入路径经 <code>_k_buffer[layer_id].view(num_pages * page_size, local_kv_heads, head_dim)[out_loc]</code> 由 <code>store_cache</code> CUDA 核并行写入；读取路径由 Attention 后端通过 <code>page_table</code> 定位 <code>[physical_page, slot_offset, :, :]</code> 执行逐页 Gather。</li>
+<li><strong>角色与错误后果</strong>：<code>Page/Block</code> 是物理显存分配与回收的最小等大单元；<code>Slot</code> 是页内单个 Token 的 K/V 向量位置；<code>page_table</code> 维护逻辑到物理的映射。若某条目被篡改为<strong>其他活跃请求的物理页号</strong>，读路径会混入无关上下文导致输出乱码（跨请求数据泄露），写路径更会覆盖他人 KV 缓存造成连锁污染；若被篡改为<strong>越界页号</strong>，GPU 内核解引用非法显存地址会直接触发 CUDA Illegal Memory Access（IMA）导致整个 Worker 进程崩溃（这也是 <code>mini-sglang</code> 专门预留 <code>num_pages + 1</code> Dummy Page 的原因）。</li>
+<li><strong>同步重标定的必要性</strong>：$\ell_i = \sum e^{\tilde{s} - m_i}$ 与 $O_i = \sum e^{\tilde{s} - m_i} v$ 共同依赖基准 $m_i$。当新块出现更大分数 $m_i' = \max(m_i, m_{i,j}) > m_i$ 时，将旧量乘以 $e^{m_i - m_i'} \in (0, 1)$ 可将每一旧项精确换算为 $e^{\tilde{s} - m_i'}$，而新块本身乘以 $e^{m_{i,j} - m_i'} = 1$（同样以 $m_i'$ 为基准），两者相加后循环不变式得以维持。若仅缩放 $\ell_i$ 而不缩放 $O_i$（或反之），分子与分母将处于不同指数基准，最终 $O_i / \ell_i$ 无法约去公因子 $e^{-m_i}$，导致输出尺度严重失真。</li>
+</ol>
+</div></details>
+<hr>
+<h3 id="参考资料">参考资料</h3>
+<ul>
+<li>Kwon et al., <em>Efficient Memory Management for Large Language Model Serving with PagedAttention</em> (<a href="https://arxiv.org/abs/2309.06180">arXiv:2309.06180</a>)</li>
+<li>Milakov &amp; Gimelshein, <em>Online Normalizer Calculation for Softmax</em> (<a href="https://arxiv.org/abs/1805.02867">arXiv:1805.02867</a>)</li>
+<li><code>mini-sglang</code> 源码：<code>minisgl/kvcache/base.py</code>、<code>minisgl/kvcache/mha_pool.py</code>、<code>minisgl/scheduler/table.py</code>、<code>minisgl/scheduler/cache.py</code>、<code>minisgl/engine/engine.py</code></li>
+</ul>
+</article>
+      
+      <nav class="chapter-pager" aria-label="章节导航">
+        <a class="pager-card prev" href="../p2-http-batching/"><span class="pager-dir">← 上一章 (Part 2.3)</span><span class="pager-title">并发服务与连续批处理</span></a>
+        <a class="pager-card next" href="../p2-radix-attention/"><span class="pager-dir">下一章 (Part 2.5) →</span><span class="pager-title">RadixAttention 前缀缓存</span></a>
+      </nav>
+    </main>
+    <aside class="toc-sidebar" aria-label="本页目录"><div class="toc-title">本页目录</div><ul class="toc-list"><li class="toc-h2"><a href="#01-连续-kv-cache-的显存困境与核心矛盾">01 连续 KV Cache 的显存困境与核心矛盾</a></li><li class="toc-h3"><a href="#内部碎片internal-fragmentation">内部碎片（Internal Fragmentation）</a></li><li class="toc-h3"><a href="#外部碎片external-fragmentation">外部碎片（External Fragmentation）</a></li><li class="toc-h3"><a href="#动态扩展与前缀共享受阻">动态扩展与前缀共享受阻</a></li><li class="toc-h2"><a href="#02-虚拟内存页表抽象pageslot-与-pagetable">02 虚拟内存页表抽象：Page、Slot 与 page_table</a></li><li class="toc-h3"><a href="#三级寻址链路与地址翻译">三级寻址链路与地址翻译</a></li><li class="toc-h3"><a href="#交互实验物理显存池与页表动态分配">交互实验：物理显存池与页表动态分配</a></li><li class="toc-h2"><a href="#03-分页粒度抉择token-级pagesize-1vs-block-级pagesize-16">03 分页粒度抉择：Token 级（page_size = 1）vs Block 级（page_size = 16）</a></li><li class="toc-h3"><a href="#页表显存开销的工程定量账本">页表显存开销的工程定量账本</a></li><li class="toc-h3"><a href="#生产级与-mini-sglang-的双模式兼容设计">生产级与 mini-sglang 的双模式兼容设计</a></li><li class="toc-h2"><a href="#04-pagedattention-与-online-softmax非连续显存上的精确计算">04 PagedAttention 与 Online Softmax：非连续显存上的精确计算</a></li><li class="toc-h3"><a href="#块级迭代读取流程">块级迭代读取流程</a></li><li class="toc-h3"><a href="#数学等价性严格证明">数学等价性严格证明</a></li><li class="toc-h3"><a href="#非连续访存的-gpu-内核优化">非连续访存的 GPU 内核优化</a></li><li class="toc-h2"><a href="#05-mini-sglang-真实源码剖析显存池页表与分配器">05 mini-sglang 真实源码剖析：显存池、页表与分配器</a></li><li class="toc-h3"><a href="#物理-kv-张量的精确-6d-内存布局">物理 KV 张量的精确 6D 内存布局</a></li><li class="toc-h3"><a href="#tablemanagercachemanager-与调度器协同数据流">TableManager、CacheManager 与调度器协同数据流</a></li><li class="toc-h3"><a href="#从-mini-sglang-到生产级-sglang-的演进对照">从 mini-sglang 到生产级 SGLang 的演进对照</a></li><li class="toc-h2"><a href="#06-工程总结与自测检验">06 工程总结与自测检验</a></li><li class="toc-h3"><a href="#核心工程要点">核心工程要点</a></li><li class="toc-h3"><a href="#自测思考题">自测思考题</a></li><li class="toc-h3"><a href="#参考资料">参考资料</a></li></ul></aside>
+  </div>
+  <div class="lightbox" id="imgLightbox" hidden><img id="lightboxImg" src="" alt="" /></div>
+  <script src="../assets/app.js"></script>
+  <script src="../assets/widgets.js"></script>
+</body>
+</html>
